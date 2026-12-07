@@ -2,6 +2,7 @@
 package config
 
 import (
+	"errors"
 	"os"
 	"strconv"
 	"strings"
@@ -58,4 +59,13 @@ func LoadConfig() Config {
 	cfg.StatsEnabled = statsEnabledStr != "false" && statsEnabledStr != "0"
 
 	return cfg
+}
+
+// Validate checks the configuration for values the server cannot run safely
+// with. Error messages never contain secret values.
+func (c Config) Validate() error {
+	if c.SecretKey == "" {
+		return errors.New("SECRET_KEY must be set")
+	}
+	return nil
 }

@@ -11,6 +11,8 @@ import (
 )
 
 // PadKey ensures the key is 32 bytes.
+//
+// Deprecated: legacy AES-CFB format, used only to read sends created before 1.3.0.
 func PadKey(k string) string {
 	for len(k) < 32 {
 		k += "0"
@@ -19,6 +21,8 @@ func PadKey(k string) string {
 }
 
 // EncryptData encrypts data using AES-256 CFB mode.
+//
+// Deprecated: legacy AES-CFB format, used only to read sends created before 1.3.0.
 func EncryptData(data []byte, key []byte) (string, error) {
 	block, err := aes.NewCipher(key)
 	if err != nil {
@@ -44,6 +48,8 @@ func EncryptData(data []byte, key []byte) (string, error) {
 }
 
 // DecryptData decrypts data previously encrypted with AES-256 CFB.
+//
+// Deprecated: legacy AES-CFB format, used only to read sends created before 1.3.0.
 func DecryptData(enc string, key []byte) ([]byte, error) {
 	data, err := base64.StdEncoding.DecodeString(enc)
 	if err != nil {

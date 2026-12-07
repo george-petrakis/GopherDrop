@@ -51,3 +51,17 @@ func TestLoadConfig_InvalidMaxFileSize(t *testing.T) {
 
 	assert.Equal(t, int64(10*1024*1024), cfg.MaxFileSize, "MaxFileSize should default to 10MB on invalid input")
 }
+
+func TestValidate_SecretKey(t *testing.T) {
+	assert.EqualError(t, Config{}.Validate(), "SECRET_KEY must be set")
+	assert.NoError(t, Config{SecretKey: "x"}.Validate(), "any non-empty length is accepted")
+	assert.NoError(t, Config{SecretKey: "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}.Validate())
+}
+
+func TestValidate_FromEnv(t *testing.T) {
+	t.Setenv("SECRET_KEY", "")
+	assert.Error(t, LoadConfig().Validate())
+
+	t.Setenv("SECRET_KEY", "x")
+	assert.NoError(t, LoadConfig().Validate())
+}

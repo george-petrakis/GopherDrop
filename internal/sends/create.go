@@ -12,8 +12,11 @@ import (
 )
 
 // Create validates in, encrypts the payload, stores it and records stats.
+// A password is hashed with argon2id and the payload is sealed with
+// AES-256-GCM under a key derived from it (or from the server secret when the
+// send has no password).
 // Rate limiting is a transport concern and is not applied here.
-func (s *Service) Create(_ context.Context, in CreateInput) (Created, error) {
+func (s *Service) Create(ctx context.Context, in CreateInput) (Created, error) {
 	if in.Type != "text" && in.Type != "file" {
 		return Created{}, fmt.Errorf("%w: unsupported send type", ErrInvalid)
 	}
@@ -36,7 +39,16 @@ func (s *Service) Create(_ context.Context, in CreateInput) (Created, error) {
 		return Created{}, fmt.Errorf("generate hash: %w", err)
 	}
 
-	enc, err := security.EncryptData(in.Data, legacyKey(in.Password, s.secretKey))
+	ikm := s.secretKey
+	storedPassword := ""
+	if in.Password != "" {
+		storedPassword, ikm, err = security.HashPassword(ctx, in.Password)
+		if err != nil {
+			return Created{}, fmt.Errorf("hash password: %w", err)
+		}
+	}
+
+	enc, err := security.Seal(ikm, envelopeAAD(in.Type, hash), in.Data)
 	if err != nil {
 		return Created{}, fmt.Errorf("encrypt payload: %w", err)
 	}
@@ -45,7 +57,7 @@ func (s *Service) Create(_ context.Context, in CreateInput) (Created, error) {
 	m := models.Send{
 		Hash:      hash,
 		Type:      in.Type,
-		Password:  in.Password,
+		Password:  storedPassword,
 		OneTime:   in.OneTime,
 		ExpiresAt: expiresAt,
 	}

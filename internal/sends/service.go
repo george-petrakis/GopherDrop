@@ -102,3 +102,10 @@ func stripPath(err error) error {
 	}
 	return err
 }
+
+// envelopeAAD returns the additional authenticated data that binds a v2
+// envelope to its send, so a blob copied to another row or to the other send
+// type fails to open.
+func envelopeAAD(sendType, hash string) []byte {
+	return []byte("gopherdrop/v2|" + sendType + "|" + hash)
+}

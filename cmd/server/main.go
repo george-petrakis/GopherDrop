@@ -2,6 +2,7 @@
 package main
 
 import (
+	"context"
 	"log"
 	"net/http"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/kek-Sec/gopherdrop/internal/database"
 	"github.com/kek-Sec/gopherdrop/internal/models"
 	"github.com/kek-Sec/gopherdrop/internal/routes"
+	"github.com/kek-Sec/gopherdrop/internal/sends"
 )
 
 var version = "dev"
@@ -20,6 +22,9 @@ func main() {
 
 	// Load configuration
 	cfg := config.LoadConfig()
+	if err := cfg.Validate(); err != nil {
+		log.Fatalf("invalid configuration: %v", err)
+	}
 
 	// Initialize database
 	db := database.InitDB(cfg)
@@ -34,6 +39,17 @@ func main() {
 	if db.Where("id = ?", 1).First(&counters).RecordNotFound() {
 		db.Create(&models.StatCounters{ID: 1, Since: time.Now()})
 	}
+
+	// Hash legacy plaintext send passwords in place. Sends created before
+	// 1.3.0 stay readable through the legacy reader.
+	go func() {
+		n, err := sends.MigrateLegacyPasswords(context.Background(), db)
+		if err != nil {
+			log.Printf("crypto migration failed after hashing %d legacy send passwords", n)
+			return
+		}
+		log.Printf("crypto migration: hashed %d legacy send passwords", n)
+	}()
 
 	go database.CleanupExpired(db)
 
