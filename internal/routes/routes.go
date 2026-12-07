@@ -1,23 +1,26 @@
+// Package routes wires the HTTP router, middleware and handlers together.
 package routes
 
 import (
+	"fmt"
+	"io"
+	"log"
 	"net/http"
+	"runtime/debug"
+	"strings"
 
 	"github.com/gin-contrib/cors"
 	"github.com/gin-gonic/gin"
 	"github.com/jinzhu/gorm"
-	"golang.org/x/time/rate"
 
 	"github.com/kek-Sec/gopherdrop/internal/config"
 	"github.com/kek-Sec/gopherdrop/internal/handlers"
+	"github.com/kek-Sec/gopherdrop/internal/ratelimit"
 )
 
-// Define a rate limiter with 1 request per second and a burst of 5.
-var limiter = rate.NewLimiter(1, 6)
-
-// rateLimiterMiddleware applies rate limiting to the endpoint.
+// rateLimiterMiddleware applies the shared create rate limit to the endpoint.
 func rateLimiterMiddleware(c *gin.Context) {
-	if !limiter.Allow() {
+	if !ratelimit.Create.Allow() {
 		c.JSON(http.StatusTooManyRequests, gin.H{"error": "too many requests"})
 		c.Abort()
 		return
@@ -25,20 +28,60 @@ func rateLimiterMiddleware(c *gin.Context) {
 	c.Next()
 }
 
+// redactPath maps a request path to a loggable form that never contains a
+// send hash. Unknown paths collapse to "/<other>" so a stray URL that embeds a
+// hash (for example a UI link) cannot leak into the logs either.
+func redactPath(p string) string {
+	switch p {
+	case "/send", "/send/text", "/send/file", "/stats", "/limits", "/mcp":
+		return p
+	}
+	if rest, ok := strings.CutPrefix(p, "/send/"); ok && rest != "" {
+		if id, ok := strings.CutSuffix(rest, "/check"); ok && id != "" && !strings.Contains(id, "/") {
+			return "/send/:id/check"
+		}
+		return "/send/:id"
+	}
+	return "/<other>"
+}
+
+// accessLogFormatter is a redacting replacement for gin's default log format.
+// It deliberately avoids param.Path (which carries the raw query string, and
+// with it passwords) and param.ErrorMessage.
+func accessLogFormatter(param gin.LogFormatterParams) string {
+	return fmt.Sprintf("[GIN] %s | %3d | %13v | %15s | %-7s %q\n",
+		param.TimeStamp.Format("2006/01/02 - 15:04:05"),
+		param.StatusCode,
+		param.Latency,
+		param.ClientIP,
+		param.Method,
+		redactPath(param.Request.URL.Path),
+	)
+}
+
+// recoverHandler logs a panic without the request line or headers, which gin's
+// default recovery would dump (query passwords, X-Send-Password).
+func recoverHandler(c *gin.Context, rec any) {
+	log.Printf("panic: %v (%s %s)\n%s", rec, c.Request.Method, redactPath(c.Request.URL.Path), debug.Stack())
+	c.AbortWithStatus(http.StatusInternalServerError)
+}
+
 // SetupRouter initializes the Gin router with routes and middleware.
 func SetupRouter(cfg config.Config, db *gorm.DB) *gin.Engine {
-	r := gin.Default()
+	r := gin.New()
+	r.Use(gin.LoggerWithConfig(gin.LoggerConfig{Formatter: accessLogFormatter}))
+	r.Use(gin.CustomRecoveryWithWriter(io.Discard, recoverHandler))
 
 	// Enable CORS middleware
 	r.Use(cors.New(cors.Config{
 		AllowOrigins:     []string{"*"},
 		AllowMethods:     []string{"GET", "POST", "PUT", "DELETE", "OPTIONS"},
-		AllowHeaders:     []string{"Origin", "Content-Type", "Authorization"},
+		AllowHeaders:     []string{"Origin", "Content-Type", "Authorization", "X-Send-Password"},
 		ExposeHeaders:    []string{"Content-Length", "Content-Disposition"},
 		AllowCredentials: true,
 	}))
 
-	// Apply rate limiting only to the POST /send endpoint
+	// Apply rate limiting only to the POST /send endpoints
 	r.POST("/send", rateLimiterMiddleware, handlers.CreateSend(cfg, db))
 	r.POST("/send/text", rateLimiterMiddleware, handlers.CreateTextSend(cfg, db))
 	r.POST("/send/file", rateLimiterMiddleware, handlers.CreateFileSend(cfg, db))
