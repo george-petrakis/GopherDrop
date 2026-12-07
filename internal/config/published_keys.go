@@ -1,27 +1,22 @@
 package config
 
-import (
-	"crypto/sha256"
-	"crypto/subtle"
-	"encoding/hex"
-)
+import "crypto/subtle"
 
-// publishedSecretKeyDigests holds lowercase hex SHA-256 digests of SECRET_KEY values that were
-// published as examples in this repository's compose files, Readme, test fixtures and history.
-// Digests are stored instead of the values so the literals are not repeated in source.
-var publishedSecretKeyDigests = []string{
-	"de2bf7ac6554dd22c35f245628ab32a05bbf2a984715ac5600a5d001f40374b6",
-	"b3cf5152a10b7a596ff461bfb6e04203341d08239fc80a56ce135f187ef29e6e",
-	"f75778f7425be4db0369d09af37a6c2b9a83dea0e53e7bd57412e4b060e607f7",
+// publicExampleSecretKeys lists SECRET_KEY values that are published as examples in this
+// repository's compose files, Readme, test fixtures and history. They are public, so they
+// must be rejected at startup. They are compared as plain values, nothing is hashed.
+var publicExampleSecretKeys = []string{ // #nosec G101 -- public example values, rejected at startup
+	"supersecretkeysupersecretkey32",
+	"change-me-to-a-long-random-string",
+	"supersecret",
 }
 
-// isPublishedSecretKey reports whether k exactly matches a published example key.
+// isPublishedSecretKey reports whether k exactly matches a public example key.
 func isPublishedSecretKey(k string) bool {
-	sum := sha256.Sum256([]byte(k))
-	got := []byte(hex.EncodeToString(sum[:]))
+	got := []byte(k)
 	match := 0
-	for _, d := range publishedSecretKeyDigests {
-		match |= subtle.ConstantTimeCompare(got, []byte(d))
+	for _, p := range publicExampleSecretKeys {
+		match |= subtle.ConstantTimeCompare(got, []byte(p))
 	}
 	return match == 1
 }
