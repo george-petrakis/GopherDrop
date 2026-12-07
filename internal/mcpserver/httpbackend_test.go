@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -113,11 +114,35 @@ func TestHTTPBackendPasswordNeverInURL(t *testing.T) {
 	// Get: password rides in the header only.
 	for _, r := range reqs[2:4] {
 		assert.Equal(t, http.MethodGet, r.Method)
-		assert.Equal(t, password, r.Header.Get("X-Send-Password"))
+		assert.Equal(t, url.PathEscape(password), r.Header.Get("X-Send-Password-Encoded"))
+		assert.Empty(t, r.Header.Get("X-Send-Password"))
 		assert.Empty(t, r.Body)
 	}
 	// Check never sends it.
 	assert.Empty(t, reqs[4].Header.Get("X-Send-Password"))
+	assert.Empty(t, reqs[4].Header.Get("X-Send-Password-Encoded"))
+}
+
+func TestHTTPBackendReadsPasswordWithSpecialCharacters(t *testing.T) {
+	const password = "päss wörd+%"
+	b, rec := newRealServerBackend(t)
+	ctx := context.Background()
+
+	created, err := b.Create(ctx, sends.CreateInput{Type: "text", Data: []byte("hello"), Password: password})
+	require.NoError(t, err)
+
+	got, err := b.Get(ctx, created.Hash, password)
+	require.NoError(t, err)
+	assert.Equal(t, "hello", string(got.Data))
+
+	_, err = b.Get(ctx, created.Hash, "wrong")
+	assert.Error(t, err)
+
+	for _, r := range rec.requests() {
+		assert.NotContains(t, r.URL, "p%C3%A4ss", "password must not appear in any URL: %s", r.URL)
+		assert.NotContains(t, r.URL, "?", r.URL)
+		assert.Empty(t, r.Header.Get("X-Send-Password"))
+	}
 }
 
 func TestHTTPBackendUserAgentVersion(t *testing.T) {

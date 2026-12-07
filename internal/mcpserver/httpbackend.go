@@ -26,14 +26,15 @@ const (
 	unknownMaxFileSize int64 = 32 << 20
 	// maxMetadataBytes caps the small JSON responses (limits, create, check, stats).
 	maxMetadataBytes int64 = 1 << 20
-	// passwordHeader carries the send password on reads, never the URL.
-	passwordHeader = "X-Send-Password"
+	// passwordHeader carries the send password on reads, percent-encoded as
+	// UTF-8, never in the URL.
+	passwordHeader = "X-Send-Password-Encoded"
 	// fallbackFileName is used when the server sends no usable file name.
 	fallbackFileName = "upload.bin"
 )
 
 // HTTPBackend implements Backend over the REST API of a remote GopherDrop
-// server. Passwords travel in the request body (create) or the X-Send-Password
+// server. Passwords travel in the request body (create) or the X-Send-Password-Encoded
 // header (read), never in a URL. Errors never carry URLs, headers or response
 // bodies, so nothing secret reaches a log or a tool result.
 type HTTPBackend struct {
@@ -292,7 +293,7 @@ func (b *HTTPBackend) do(ctx context.Context, method, path string, body *bytes.B
 		req.Header.Set("Content-Type", contentType)
 	}
 	if password != "" {
-		req.Header.Set(passwordHeader, password)
+		req.Header.Set(passwordHeader, url.PathEscape(password))
 	}
 	resp, err := b.client.Do(req)
 	if err != nil {

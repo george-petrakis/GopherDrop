@@ -113,6 +113,24 @@ func TestCORSAllowsSendPasswordHeader(t *testing.T) {
 	}
 }
 
+func TestCORSAllowsEncodedSendPasswordHeader(t *testing.T) {
+	router := setupTestRouter()
+
+	req := httptest.NewRequest("OPTIONS", "/send/"+logTestHash, nil)
+	req.Header.Set("Origin", "https://app.example.org")
+	req.Header.Set("Access-Control-Request-Method", "GET")
+	req.Header.Set("Access-Control-Request-Headers", "X-Send-Password-Encoded")
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("expected 204 got %d", w.Code)
+	}
+	if got := strings.ToLower(w.Header().Get("Access-Control-Allow-Headers")); !strings.Contains(got, "x-send-password-encoded") {
+		t.Fatalf("expected X-Send-Password-Encoded to be allowed, got %q", got)
+	}
+}
+
 func TestPanicRecoveryDoesNotLogRequestDetails(t *testing.T) {
 	router, accessLog := routerWithAccessLog(t)
 	router.GET("/boom", func(c *gin.Context) { panic("boom") })

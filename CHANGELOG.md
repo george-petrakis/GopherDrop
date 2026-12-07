@@ -9,7 +9,7 @@
   - Four tools: `create_text_send`, `create_file_send`, `check_send` and `get_send`; two resources: `gopherdrop://limits` and `gopherdrop://stats`. There is no tool that reads local files.
   - MCP creates share the REST rate limiter, size cap and expiry rules.
 - New public `GET /limits` endpoint (max file size, default expiry, create rate, stats flag).
-- `GET /send/:id` accepts the password in an `X-Send-Password` header. The `password` query parameter still works.
+- `GET /send/:id` accepts the password in an `X-Send-Password` header, or percent-encoded as UTF-8 in `X-Send-Password-Encoded` (preferred, used by the bundled UI and `gopherdrop-mcp`; it wins over `X-Send-Password`). The `password` query parameter still works but is deprecated.
 - Create endpoints now also return `expires_at` (RFC 3339, UTC).
 - The create response includes `one_time` and `password_protected`, as strings.
 - `LEGACY_SECRET_KEY` and `LEGACY_EMPTY_SECRET_KEY` declare the `SECRET_KEY` that pre-1.3.0 versions used, so old sends without a password stay readable after the key is replaced. They are read-only and never used to encrypt. See "Upgrading to 1.3.0" in the Readme.
@@ -24,6 +24,7 @@
 - A supplied password is now ignored for sends that have none (previously it silently became the decryption key).
 - Log redaction: send hashes, passwords, query strings and the `Authorization` and `X-Send-Password` headers no longer reach the logs, and the "Generated Hash" log line is gone.
 - Passwords are trimmed on create and read on every transport (REST, MCP tools, MCP over the REST API), and a whitespace-only password is rejected (400 or a tool error) instead of creating an unprotected send.
+- The bundled UI no longer puts passwords in URLs, and the bundled nginx no longer logs query strings, send hashes or referrers (it logs `/api/send/:id` and `/view/:id`) and only logs site errors at `crit` level.
 - One-time sends are burned atomically, so two concurrent reads cannot both succeed.
 
 ### Changed

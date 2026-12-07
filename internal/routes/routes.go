@@ -79,7 +79,7 @@ func SetupRouter(cfg config.Config, db *gorm.DB) *gin.Engine {
 	r.Use(cors.New(cors.Config{
 		AllowOrigins:     []string{"*"},
 		AllowMethods:     []string{"GET", "POST", "PUT", "DELETE", "OPTIONS"},
-		AllowHeaders:     []string{"Origin", "Content-Type", "Authorization", "X-Send-Password"},
+		AllowHeaders:     []string{"Origin", "Content-Type", "Authorization", "X-Send-Password", "X-Send-Password-Encoded"},
 		ExposeHeaders:    []string{"Content-Length", "Content-Disposition"},
 		AllowCredentials: true,
 	}))

@@ -161,7 +161,7 @@ MAX_FILE_SIZE=10485760
 | `POST` | `/send`            | Create a new send (text or file)         |
 | `POST` | `/send/text`       | Create a text send (curl-friendly)       |
 | `POST` | `/send/file`       | Create a file send (curl-friendly)       |
-| `GET`  | `/send/:id`        | Retrieve a send by its hash. Pass the password in the `X-Send-Password` header (the `password` query parameter still works for older clients but ends up in proxy logs) |
+| `GET`  | `/send/:id`        | Retrieve a send by its hash. Pass the password in the `X-Send-Password-Encoded` header (preferred, percent-encoded UTF-8, which is what the bundled UI sends) or the `X-Send-Password` header (plain ASCII). The `?password=` query parameter is deprecated: it still works for older clients but ends up in proxy logs. Precedence is `X-Send-Password-Encoded`, `X-Send-Password`, then the query. Malformed percent-encoding returns 400 |
 | `GET`  | `/send/:id/check`  | Check if a send requires a password      |
 | `GET`  | `/stats`           | Public aggregate stats (no per-secret data); disable via `STATS_ENABLED=false` |
 | `GET`  | `/limits`          | Public server limits (max size, default expiry, create rate, stats flag) |
@@ -238,6 +238,14 @@ Read a password-protected send, passing the password in a header:
 ```bash
 curl -sS -H "X-Send-Password: my-pass" "$BASE_URL/send/$HASH"
 ```
+
+For a password with spaces or non-ASCII characters, percent-encode it and use `X-Send-Password-Encoded` instead:
+
+```bash
+curl -sS -H "X-Send-Password-Encoded: p%C3%A4ss%20word" "$BASE_URL/send/$HASH"
+```
+
+The bundled nginx logs a redacted access line (`/api/send/:id`, `/view/:id`, no query string, no referrer) and only logs errors at `crit` level or above for the site, because nginx error lines contain the raw request line and referrer and cannot be redacted. Raising the `error_log` level for debugging writes send hashes and legacy `?password=` values to the log.
 
 
 ---

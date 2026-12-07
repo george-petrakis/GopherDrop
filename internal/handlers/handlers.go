@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -18,8 +19,13 @@ import (
 	"github.com/kek-Sec/gopherdrop/internal/sends"
 )
 
-// passwordHeader carries the password for reading a send without putting it in the URL.
-const passwordHeader = "X-Send-Password"
+const (
+	// passwordHeader carries the password for reading a send without putting it in the URL.
+	passwordHeader = "X-Send-Password"
+	// passwordEncodedHeader carries the password percent-encoded as UTF-8. Browsers cannot send
+	// arbitrary Unicode in a header value, so the bundled UI uses this one.
+	passwordEncodedHeader = "X-Send-Password-Encoded"
+)
 
 const (
 	textTooLargeMsg = "Text size exceeds the maximum allowed limit"
@@ -204,13 +210,18 @@ func readFilePayload(c *gin.Context, maxSize int64) ([]byte, string, error) {
 }
 
 // passwordFromRequest returns the password supplied for reading a send. The
-// X-Send-Password header is preferred because query strings end up in proxy
-// and browser logs; the query parameter remains for backwards compatibility.
-func passwordFromRequest(c *gin.Context) string {
-	if h := c.GetHeader(passwordHeader); h != "" {
-		return h
+// headers are preferred because query strings end up in proxy and browser logs:
+// X-Send-Password-Encoded (percent-encoded UTF-8), then X-Send-Password, then
+// the deprecated password query parameter. It reports an error when the encoded
+// header is not valid percent-encoding.
+func passwordFromRequest(c *gin.Context) (string, error) {
+	if h := c.GetHeader(passwordEncodedHeader); h != "" {
+		return url.PathUnescape(h)
 	}
-	return c.Query("password")
+	if h := c.GetHeader(passwordHeader); h != "" {
+		return h, nil
+	}
+	return c.Query("password"), nil
 }
 
 // GetSend handles retrieving and decrypting a send by its hash.
@@ -218,7 +229,12 @@ func GetSend(cfg config.Config, db *gorm.DB) gin.HandlerFunc {
 	svc := sends.New(cfg, db)
 
 	return func(c *gin.Context) {
-		got, err := svc.Get(c.Request.Context(), c.Param("id"), passwordFromRequest(c))
+		password, err := passwordFromRequest(c)
+		if err != nil {
+			c.AbortWithStatus(http.StatusBadRequest)
+			return
+		}
+		got, err := svc.Get(c.Request.Context(), c.Param("id"), password)
 		if err != nil {
 			switch {
 			case errors.Is(err, sends.ErrNotFound):
