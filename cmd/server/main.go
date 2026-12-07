@@ -22,6 +22,7 @@ func main() {
 
 	// Load configuration
 	cfg := config.LoadConfig()
+	cfg.Version = version
 	if err := cfg.Validate(); err != nil {
 		log.Fatalf("invalid configuration: %v", err)
 	}

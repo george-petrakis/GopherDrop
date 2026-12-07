@@ -12,9 +12,12 @@ import (
 	"github.com/gin-contrib/cors"
 	"github.com/gin-gonic/gin"
 	"github.com/jinzhu/gorm"
+	"github.com/modelcontextprotocol/go-sdk/auth"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/kek-Sec/gopherdrop/internal/config"
 	"github.com/kek-Sec/gopherdrop/internal/handlers"
+	"github.com/kek-Sec/gopherdrop/internal/mcpserver"
 	"github.com/kek-Sec/gopherdrop/internal/ratelimit"
 )
 
@@ -96,5 +99,35 @@ func SetupRouter(cfg config.Config, db *gorm.DB) *gin.Engine {
 		r.GET("/stats", handlers.GetStats(db))
 	}
 
+	if cfg.MCPEnabled {
+		r.POST("/mcp", gin.WrapH(newMCPHandler(cfg, db)))
+	}
+
 	return r
+}
+
+// newMCPHandler builds the streamable HTTP MCP endpoint behind the mandatory
+// bearer token gate. The verifier fails closed when no token is configured.
+func newMCPHandler(cfg config.Config, db *gorm.DB) http.Handler {
+	srv := mcpserver.New(mcpserver.NewLocalBackend(cfg, db), mcpserver.Options{
+		Version:   cfg.Version,
+		PublicURL: cfg.PublicURL,
+		Limits:    mcpserver.LimitsFromConfig(cfg),
+	})
+	h := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, &mcp.StreamableHTTPOptions{
+		Stateless:    true,
+		JSONResponse: true,
+		// The SDK rejects requests that arrive on a loopback address with a
+		// non-loopback Host, which breaks a reverse proxy on the same host
+		// that forwards Host. DNS rebinding cannot succeed here because /mcp
+		// always requires a bearer token the attacking page does not have.
+		DisableLocalhostProtection: true,
+		MaxRequestBodyBytes:        mcpserver.MaxRequestBodyBytes(cfg.MaxFileSize),
+	})
+	gate := auth.RequireBearerToken(mcpserver.NewTokenVerifier(cfg.MCPAuthToken), &auth.RequireBearerTokenOptions{
+		// The static token has no expiry; without this the middleware
+		// rejects every token info with a zero expiration.
+		AllowMissingExpiration: true,
+	})
+	return gate(h)
 }

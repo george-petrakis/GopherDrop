@@ -3,6 +3,7 @@ package config
 
 import (
 	"errors"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -20,7 +21,21 @@ type Config struct {
 	StoragePath  string
 	MaxFileSize  int64
 	StatsEnabled bool
+
+	// MCPEnabled mounts the MCP endpoint (POST /mcp) when true (MCP_ENABLED).
+	MCPEnabled bool
+	// MCPAuthToken is the bearer token required by POST /mcp (MCP_AUTH_TOKEN).
+	// It must never be logged or included in an error.
+	MCPAuthToken string
+	// PublicURL is the externally visible base URL used to build share links
+	// (PUBLIC_URL), without a trailing slash.
+	PublicURL string
+	// Version is the build version. It is set by main, not read from the environment.
+	Version string
 }
+
+// MinMCPAuthTokenLen is the minimum length of MCP_AUTH_TOKEN when MCP is enabled.
+const MinMCPAuthTokenLen = 32
 
 // LoadConfig returns a Config object populated from environment variables.
 func LoadConfig() Config {
@@ -58,6 +73,12 @@ func LoadConfig() Config {
 	statsEnabledStr := strings.ToLower(strings.TrimSpace(os.Getenv("STATS_ENABLED")))
 	cfg.StatsEnabled = statsEnabledStr != "false" && statsEnabledStr != "0"
 
+	mcpEnabled := strings.ToLower(strings.TrimSpace(os.Getenv("MCP_ENABLED")))
+	cfg.MCPEnabled = mcpEnabled == "true" || mcpEnabled == "1"
+	// Trimmed because secret stores often append a trailing newline.
+	cfg.MCPAuthToken = strings.TrimSpace(os.Getenv("MCP_AUTH_TOKEN"))
+	cfg.PublicURL = strings.TrimRight(strings.TrimSpace(os.Getenv("PUBLIC_URL")), "/")
+
 	return cfg
 }
 
@@ -66,6 +87,15 @@ func LoadConfig() Config {
 func (c Config) Validate() error {
 	if c.SecretKey == "" {
 		return errors.New("SECRET_KEY must be set")
+	}
+	if c.MCPEnabled && len(c.MCPAuthToken) < MinMCPAuthTokenLen {
+		return errors.New("MCP_ENABLED=true requires MCP_AUTH_TOKEN with at least 32 characters")
+	}
+	if c.PublicURL != "" {
+		u, err := url.Parse(c.PublicURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return errors.New("PUBLIC_URL must be an absolute http or https URL")
+		}
 	}
 	return nil
 }
