@@ -26,6 +26,7 @@
 - Passwords are trimmed on create and read on every transport (REST, MCP tools, MCP over the REST API), and a whitespace-only password is rejected (400 or a tool error) instead of creating an unprotected send.
 - The bundled UI no longer puts passwords in URLs, and the bundled nginx no longer logs query strings, send hashes or referrers (it logs `/api/send/:id` and `/view/:id`) and only logs site errors at `crit` level.
 - One-time sends are burned atomically, so two concurrent reads cannot both succeed.
+- A concurrent reader that loses the race for a one-time file send gets 404 instead of a 500.
 - Create requests are capped before form parsing: oversized uploads are rejected with 413 after reading about the limit instead of being buffered in full, and malformed form bodies get 400.
 
 ### Changed

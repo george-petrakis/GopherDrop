@@ -2,7 +2,9 @@ package sends
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 
 	"github.com/kek-Sec/gopherdrop/internal/models"
@@ -65,13 +67,21 @@ func (s *Service) Get(ctx context.Context, hash, password string) (Retrieved, er
 }
 
 // readBlob returns the stored ciphertext of m, from the row for text sends and
-// from disk for file sends.
+// from disk for file sends. If the file is gone because a concurrent reader
+// just burned this one-time send, the row is gone too and the result is
+// ErrNotFound. A file that is missing while the row still exists is a storage
+// error.
 func (s *Service) readBlob(m models.Send) (string, error) {
 	if m.Type == "text" {
 		return m.Data, nil
 	}
 	raw, err := os.ReadFile(m.FilePath)
 	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			if _, loadErr := s.load(m.Hash); errors.Is(loadErr, ErrNotFound) {
+				return "", ErrNotFound
+			}
+		}
 		return "", fmt.Errorf("read send file: %w", stripPath(err))
 	}
 	return string(raw), nil
