@@ -55,7 +55,7 @@ func TestLoadConfig_MCPTokenAndPublicURLTrimmed(t *testing.T) {
 }
 
 func TestValidate_MCPToken(t *testing.T) {
-	base := Config{SecretKey: "x", MCPEnabled: true}
+	base := Config{SecretKey: validKey, MCPEnabled: true}
 
 	missing := base
 	assert.EqualError(t, missing.Validate(), "MCP_ENABLED=true requires MCP_AUTH_TOKEN with at least 32 characters")
@@ -74,20 +74,20 @@ func TestValidate_MCPToken(t *testing.T) {
 }
 
 func TestValidate_MCPDisabledNeedsNoToken(t *testing.T) {
-	assert.NoError(t, Config{SecretKey: "x"}.Validate())
-	assert.NoError(t, Config{SecretKey: "x", MCPAuthToken: "short"}.Validate())
+	assert.NoError(t, Config{SecretKey: validKey}.Validate())
+	assert.NoError(t, Config{SecretKey: validKey, MCPAuthToken: "short"}.Validate())
 }
 
 func TestValidate_NeverPrintsToken(t *testing.T) {
 	token := strings.Repeat("s", 8)
-	err := Config{SecretKey: "x", MCPEnabled: true, MCPAuthToken: token}.Validate()
+	err := Config{SecretKey: validKey, MCPEnabled: true, MCPAuthToken: token}.Validate()
 	if assert.Error(t, err) {
 		assert.NotContains(t, err.Error(), token)
 		assert.NotContains(t, err.Error(), "8")
 	}
 
 	// Also via the environment, the way main loads it.
-	t.Setenv("SECRET_KEY", "x")
+	t.Setenv("SECRET_KEY", validKey)
 	t.Setenv("MCP_ENABLED", "true")
 	t.Setenv("MCP_AUTH_TOKEN", token)
 	err = LoadConfig().Validate()
@@ -99,12 +99,12 @@ func TestValidate_NeverPrintsToken(t *testing.T) {
 func TestValidate_PublicURL(t *testing.T) {
 	valid := []string{"", "https://drop.example.com", "http://localhost:8080", "https://example.com/base"}
 	for _, u := range valid {
-		assert.NoError(t, Config{SecretKey: "x", PublicURL: u}.Validate(), u)
+		assert.NoError(t, Config{SecretKey: validKey, PublicURL: u}.Validate(), u)
 	}
 
 	invalid := []string{"drop.example.com", "ftp://drop.example.com", "https://", "/relative", "javascript:alert(1)", "http://[::1"}
 	for _, u := range invalid {
-		assert.EqualError(t, Config{SecretKey: "x", PublicURL: u}.Validate(),
+		assert.EqualError(t, Config{SecretKey: validKey, PublicURL: u}.Validate(),
 			"PUBLIC_URL must be an absolute http or https URL", u)
 	}
 }

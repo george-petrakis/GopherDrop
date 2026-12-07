@@ -26,6 +26,7 @@ func main() {
 	if err := cfg.Validate(); err != nil {
 		log.Fatalf("invalid configuration: %v", err)
 	}
+	log.Printf("legacy sends without a password are read with the key from %s", cfg.LegacySecretSource())
 
 	// Initialize database
 	db := database.InitDB(cfg)

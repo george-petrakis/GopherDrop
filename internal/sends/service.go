@@ -61,11 +61,13 @@ type Retrieved struct {
 
 // Service creates and reads sends.
 type Service struct {
-	db          *gorm.DB
-	secretKey   []byte
-	storagePath string
-	maxSize     int64
-	now         func() time.Time
+	db        *gorm.DB
+	secretKey []byte
+	// legacySecret keys pre-1.3.0 sends without a password. It is never used for v2 or for writing.
+	legacySecret []byte
+	storagePath  string
+	maxSize      int64
+	now          func() time.Time
 }
 
 // New returns a Service backed by db. An empty cfg.StoragePath selects os.TempDir().
@@ -75,11 +77,12 @@ func New(cfg config.Config, db *gorm.DB) *Service {
 		storagePath = os.TempDir()
 	}
 	return &Service{
-		db:          db,
-		secretKey:   []byte(cfg.SecretKey),
-		storagePath: storagePath,
-		maxSize:     cfg.MaxFileSize,
-		now:         time.Now,
+		db:           db,
+		secretKey:    []byte(cfg.SecretKey),
+		legacySecret: []byte(cfg.LegacySecret()),
+		storagePath:  storagePath,
+		maxSize:      cfg.MaxFileSize,
+		now:          time.Now,
 	}
 }
 

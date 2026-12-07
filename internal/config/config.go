@@ -22,6 +22,13 @@ type Config struct {
 	MaxFileSize  int64
 	StatsEnabled bool
 
+	// LegacySecretKey (LEGACY_SECRET_KEY) is used only to decrypt sends without a password that were
+	// created before 1.3.0. Read raw, never trimmed. Never logged.
+	LegacySecretKey string
+	// LegacyEmptySecretKey (LEGACY_EMPTY_SECRET_KEY) declares that pre-1.3.0 versions ran with an
+	// empty SECRET_KEY, so legacy passwordless sends are read with the empty key.
+	LegacyEmptySecretKey bool
+
 	// MCPEnabled mounts the MCP endpoint (POST /mcp) when true (MCP_ENABLED).
 	MCPEnabled bool
 	// MCPAuthToken is the bearer token required by POST /mcp (MCP_AUTH_TOKEN).
@@ -33,6 +40,9 @@ type Config struct {
 	// Version is the build version. It is set by main, not read from the environment.
 	Version string
 }
+
+// MinSecretKeyLen is the minimum length of SECRET_KEY.
+const MinSecretKeyLen = 32
 
 // MinMCPAuthTokenLen is the minimum length of MCP_AUTH_TOKEN when MCP is enabled.
 const MinMCPAuthTokenLen = 32
@@ -49,6 +59,8 @@ func LoadConfig() Config {
 		ListenAddr:  os.Getenv("LISTEN_ADDR"),
 		StoragePath: os.Getenv("STORAGE_PATH"),
 	}
+	// Read raw: pre-1.3.0 versions padded the untrimmed value, so it must not be trimmed.
+	cfg.LegacySecretKey = os.Getenv("LEGACY_SECRET_KEY")
 
 	if cfg.ListenAddr == "" {
 		cfg.ListenAddr = ":8080"
@@ -73,6 +85,9 @@ func LoadConfig() Config {
 	statsEnabledStr := strings.ToLower(strings.TrimSpace(os.Getenv("STATS_ENABLED")))
 	cfg.StatsEnabled = statsEnabledStr != "false" && statsEnabledStr != "0"
 
+	legacyEmpty := strings.ToLower(strings.TrimSpace(os.Getenv("LEGACY_EMPTY_SECRET_KEY")))
+	cfg.LegacyEmptySecretKey = legacyEmpty == "true" || legacyEmpty == "1"
+
 	mcpEnabled := strings.ToLower(strings.TrimSpace(os.Getenv("MCP_ENABLED")))
 	cfg.MCPEnabled = mcpEnabled == "true" || mcpEnabled == "1"
 	// Trimmed because secret stores often append a trailing newline.
@@ -86,7 +101,17 @@ func LoadConfig() Config {
 // with. Error messages never contain secret values.
 func (c Config) Validate() error {
 	if c.SecretKey == "" {
-		return errors.New("SECRET_KEY must be set")
+		return errors.New("SECRET_KEY must be set; generate one with: openssl rand -hex 32")
+	}
+	if len(c.SecretKey) < MinSecretKeyLen {
+		return errors.New("SECRET_KEY must be at least 32 characters; generate one with: openssl rand -hex 32")
+	}
+	if isPublishedSecretKey(c.SecretKey) {
+		return errors.New("SECRET_KEY is a published example value; generate a new one with openssl rand -hex 32 " +
+			"and set LEGACY_SECRET_KEY to the old value (see the upgrade notes in the Readme)")
+	}
+	if c.LegacySecretKey != "" && c.LegacyEmptySecretKey {
+		return errors.New("LEGACY_SECRET_KEY and LEGACY_EMPTY_SECRET_KEY cannot both be set")
 	}
 	if c.MCPEnabled && len(c.MCPAuthToken) < MinMCPAuthTokenLen {
 		return errors.New("MCP_ENABLED=true requires MCP_AUTH_TOKEN with at least 32 characters")
@@ -98,4 +123,30 @@ func (c Config) Validate() error {
 		}
 	}
 	return nil
+}
+
+// LegacySecret returns the secret that pre-1.3.0 versions used for sends without a password:
+// LegacySecretKey if set, "" if LegacyEmptySecretKey, otherwise SecretKey.
+func (c Config) LegacySecret() string {
+	switch {
+	case c.LegacySecretKey != "":
+		return c.LegacySecretKey
+	case c.LegacyEmptySecretKey:
+		return ""
+	default:
+		return c.SecretKey
+	}
+}
+
+// LegacySecretSource names where LegacySecret comes from, for a startup log line:
+// "LEGACY_SECRET_KEY", "LEGACY_EMPTY_SECRET_KEY" or "SECRET_KEY". Never the value.
+func (c Config) LegacySecretSource() string {
+	switch {
+	case c.LegacySecretKey != "":
+		return "LEGACY_SECRET_KEY"
+	case c.LegacyEmptySecretKey:
+		return "LEGACY_EMPTY_SECRET_KEY"
+	default:
+		return "SECRET_KEY"
+	}
 }

@@ -11,6 +11,7 @@
 - New public `GET /limits` endpoint (max file size, default expiry, create rate, stats flag).
 - `GET /send/:id` accepts the password in an `X-Send-Password` header. The `password` query parameter still works.
 - Create endpoints now also return `expires_at` (RFC 3339, UTC).
+- `LEGACY_SECRET_KEY` and `LEGACY_EMPTY_SECRET_KEY` declare the `SECRET_KEY` that pre-1.3.0 versions used, so old sends without a password stay readable after the key is replaced. They are read-only and never used to encrypt. See "Upgrading to 1.3.0" in the Readme.
 
 ### Security
 - **Passwords are hashed with argon2id** and compared in constant time, instead of being stored in plain text and compared with `!=`.
@@ -23,7 +24,7 @@
 
 ### Changed
 - Built with Go 1.26 (required by the MCP SDK and the updated `golang.org/x/crypto`); the Dockerfile and CI follow.
-- `SECRET_KEY` is now required: the server refuses to start without it, and the Readme no longer documents a default.
+- `SECRET_KEY` is now required and needs at least 32 characters. The server refuses to start without a valid key and rejects the published example values (`supersecretkeysupersecretkey32`, `change-me-to-a-long-random-string`, `supersecret`). The compose files no longer ship a key and fail when `SECRET_KEY` is unset.
 - An `expires` of zero or less is rejected with 400 instead of creating an already expired send.
 - Empty file uploads are rejected with 400, and the `data` form field is size checked (413 above `MAX_FILE_SIZE`).
 - Request handling now lives in the new `internal/sends` service shared by REST and MCP.

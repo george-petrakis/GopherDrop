@@ -49,7 +49,7 @@ func (s *Service) Get(ctx context.Context, hash, password string) (Retrieved, er
 			return Retrieved{}, fmt.Errorf("decrypt send: %w", err)
 		}
 	default:
-		plain, err = decryptLegacy(blob, legacyKey(legacyPassword(m, password), s.secretKey))
+		plain, err = decryptLegacy(blob, legacyKey(legacyPassword(m, password), s.legacySecret))
 		if err != nil {
 			return Retrieved{}, err
 		}

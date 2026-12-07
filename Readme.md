@@ -24,11 +24,12 @@ GopherDrop is a secure, self-hostable REST API and UI for sharing encrypted one-
 4. [Configuration](#-configuration)
 5. [Endpoints](#-endpoints)
 6. [MCP server](#-mcp-server)
-7. [Encryption](#-encryption)
-8. [Docker Deployment](#-docker-deployment)
-9. [Contributing](#-contributing)
-10. [License](#-license)
-11. [Community and Support](#-community-and-support)
+7. [Upgrading to 1.3.0](#-upgrading-to-130)
+8. [Encryption](#-encryption)
+9. [Docker Deployment](#-docker-deployment)
+10. [Contributing](#-contributing)
+11. [License](#-license)
+12. [Community and Support](#-community-and-support)
 
 ---
 
@@ -113,7 +114,7 @@ DB_USER=user
 DB_PASSWORD=pass
 DB_NAME=gopherdropdb
 DB_SSLMODE=disable
-SECRET_KEY=change-me-to-a-long-random-string
+SECRET_KEY=<output of openssl rand -hex 32>
 LISTEN_ADDR=:8080
 STORAGE_PATH=/app/storage
 MAX_FILE_SIZE=10485760
@@ -127,7 +128,9 @@ MAX_FILE_SIZE=10485760
 | `DB_USER`        | Database username               | `user`                              |
 | `DB_PASSWORD`    | Database password               | `pass`                              |
 | `DB_NAME`        | Database name                   | `gopherdropdb`                      |
-| `SECRET_KEY`     | Secret key for encryption. **Required**: the server refuses to start without it | none |
+| `SECRET_KEY`     | Secret key for encryption. **Required**, at least 32 characters (generate one with `openssl rand -hex 32`). Published example values are rejected, and the server refuses to start without a valid key | none |
+| `LEGACY_SECRET_KEY` | The `SECRET_KEY` that pre-1.3.0 versions ran with. Only used to read old sends without a password, never to encrypt. See [Upgrading to 1.3.0](#-upgrading-to-130) | none |
+| `LEGACY_EMPTY_SECRET_KEY` | Set to `true` if pre-1.3.0 versions ran with an empty or unset `SECRET_KEY`. Cannot be combined with `LEGACY_SECRET_KEY` | `false` |
 | `LISTEN_ADDR`    | API listen address              | `:8080`                             |
 | `STORAGE_PATH`   | Path for storing uploaded files | `/app/storage`                      |
 | `MAX_FILE_SIZE`  | Maximum file size in bytes      | `10485760` (10 MB)                  |
@@ -326,6 +329,24 @@ There is deliberately no resource for individual sends: reading a one-time send 
 - **No local-file upload tool.** `create_file_send` takes base64 content only. A tool that read arbitrary local paths would let a prompt-injected agent publish files such as SSH keys to a link.
 - **Same limits as the REST API.** MCP creates draw from the same rate limiter (1 request per second, burst 6) as `POST /send*`, and the `MAX_FILE_SIZE` cap and expiry rules apply unchanged.
 - **Nothing sensitive is logged.** The server never logs send hashes, passwords, plaintext, file names, file content, `Authorization` headers or `MCP_AUTH_TOKEN`. The access log shows `/send/:id` instead of the real path and drops query strings. The stdio binary logs only startup information and error classes to stderr.
+
+---
+
+## ⬆️ **Upgrading to 1.3.0**
+
+1. Back up the database and `STORAGE_PATH` before upgrading. This is the only way back.
+2. Look up the `SECRET_KEY` your current instance actually runs with (unset counts as empty).
+3. If it is at least 32 characters and is not one of the published examples (`supersecretkeysupersecretkey32`, `change-me-to-a-long-random-string`, `supersecret`), keep it and skip to step 5.
+4. Otherwise set a new `SECRET_KEY` from `openssl rand -hex 32` and:
+   - if the old key was non-empty, set `LEGACY_SECRET_KEY` to the old value exactly (no trimming, no quotes added), or
+   - if the old key was empty or unset, set `LEGACY_EMPTY_SECRET_KEY=true`.
+
+   Without this, sends created before 1.3.0 without a password decrypt to garbage and one-time sends among them are consumed.
+5. With the bundled compose files, `SECRET_KEY` (and the legacy variable, if any) must now come from your environment or `.env`; compose refuses to start without `SECRET_KEY`.
+6. Stop every pre-1.3.0 instance before starting 1.3.0 (stop-then-start, no rolling update). Old instances cannot verify hashed passwords or read new sends.
+7. Do not downgrade after the first 1.3.0 start: legacy passwords are hashed in place and new sends use a format older versions cannot read. To roll back, restore the backup from step 1.
+8. Keep `LEGACY_SECRET_KEY` or `LEGACY_EMPTY_SECRET_KEY` until no legacy sends remain: `SELECT count(*) FROM sends WHERE crypto_format IS NULL OR crypto_format IN (0, 1);` returns 0.
+9. If you run your own reverse proxy instead of the bundled nginx, stop it logging query strings, referrers and `/api/send/<id>`, `/view/<id>` paths (older clients still send `?password=`).
 
 ---
 
