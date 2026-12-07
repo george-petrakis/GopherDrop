@@ -137,7 +137,7 @@ MAX_FILE_SIZE=10485760
 | `STATS_ENABLED`  | Expose the public `/stats` endpoint and landing-page stats dashboard | `true`         |
 | `MCP_ENABLED`    | Mount the MCP endpoint `POST /mcp` (see [MCP server](#-mcp-server)) | `false`         |
 | `MCP_AUTH_TOKEN` | Bearer token for `POST /mcp`. **Required** when `MCP_ENABLED=true` (at least 32 characters); the server refuses to start without it | none |
-| `PUBLIC_URL`     | Externally visible base URL (for example `https://drop.example.com`), used to build share links returned by the MCP tools | none |
+| `PUBLIC_URL`     | Externally visible base URL (for example `https://drop.example.com`), used to build share links returned by the MCP tools and the URLs in `/llms.txt`. Set it behind a TLS-terminating proxy, otherwise `/llms.txt` may show `http://` URLs | none |
 
 ### **Build Arguments**
 
@@ -165,6 +165,7 @@ MAX_FILE_SIZE=10485760
 | `GET`  | `/send/:id/check`  | Check if a send requires a password      |
 | `GET`  | `/stats`           | Public aggregate stats (no per-secret data); disable via `STATS_ENABLED=false` |
 | `GET`  | `/limits`          | Public server limits (max size, default expiry, create rate, stats flag) |
+| `GET`  | `/llms.txt`        | Plain-text instructions for LLM agents: how to create, check and read sends with curl, limits and error codes. Public and cacheable (`ETag`, one hour). URLs come from `PUBLIC_URL`, else the request's host. The bundled nginx also serves it at the site root, `/llms.txt` |
 | `POST` | `/mcp`             | MCP streamable HTTP endpoint, only when `MCP_ENABLED=true`; requires `Authorization: Bearer <MCP_AUTH_TOKEN>` |
 
 ### **curl Examples**

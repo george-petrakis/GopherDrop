@@ -17,6 +17,7 @@ import (
 
 	"github.com/kek-Sec/gopherdrop/internal/config"
 	"github.com/kek-Sec/gopherdrop/internal/handlers"
+	"github.com/kek-Sec/gopherdrop/internal/llmstxt"
 	"github.com/kek-Sec/gopherdrop/internal/mcpserver"
 	"github.com/kek-Sec/gopherdrop/internal/ratelimit"
 )
@@ -36,7 +37,7 @@ func rateLimiterMiddleware(c *gin.Context) {
 // hash (for example a UI link) cannot leak into the logs either.
 func redactPath(p string) string {
 	switch p {
-	case "/send", "/send/text", "/send/file", "/stats", "/limits", "/mcp":
+	case "/send", "/send/text", "/send/file", "/stats", "/limits", "/llms.txt", "/mcp":
 		return p
 	}
 	if rest, ok := strings.CutPrefix(p, "/send/"); ok && rest != "" {
@@ -105,6 +106,12 @@ func SetupRouter(cfg config.Config, db *gorm.DB) *gin.Engine {
 	r.GET("/limits", func(c *gin.Context) {
 		c.JSON(http.StatusOK, limits)
 	})
+
+	// Instructions for LLM agents that use the REST API with curl. Public,
+	// static per host and free of anything secret.
+	llms := llmstxt.Handler(cfg)
+	r.GET("/llms.txt", llms)
+	r.HEAD("/llms.txt", llms)
 
 	if cfg.MCPEnabled {
 		r.POST("/mcp", gin.WrapH(newMCPHandler(cfg, db)))
