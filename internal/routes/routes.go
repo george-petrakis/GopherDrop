@@ -99,6 +99,13 @@ func SetupRouter(cfg config.Config, db *gorm.DB) *gin.Engine {
 		r.GET("/stats", handlers.GetStats(db))
 	}
 
+	// Server limits for clients such as the stdio MCP binary. Static, public
+	// and free of anything secret, so it needs no rate limiter.
+	limits := mcpserver.LimitsFromConfig(cfg)
+	r.GET("/limits", func(c *gin.Context) {
+		c.JSON(http.StatusOK, limits)
+	})
+
 	if cfg.MCPEnabled {
 		r.POST("/mcp", gin.WrapH(newMCPHandler(cfg, db)))
 	}

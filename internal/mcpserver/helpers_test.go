@@ -3,23 +3,61 @@ package mcpserver_test
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/gin-gonic/gin"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
 
 	"github.com/kek-Sec/gopherdrop/internal/config"
 	"github.com/kek-Sec/gopherdrop/internal/mcpserver"
 	"github.com/kek-Sec/gopherdrop/internal/ratelimit"
+	"github.com/kek-Sec/gopherdrop/internal/routes"
 	"github.com/kek-Sec/gopherdrop/internal/testutil"
 )
 
 const testPublicURL = "https://drop.example.com"
 
-// newSession starts an MCP server over a LocalBackend on a fresh test
-// database and returns a connected client session.
-func newSession(t *testing.T, mutate func(*config.Config)) (*mcp.ClientSession, config.Config) {
+func init() {
+	gin.SetMode(gin.TestMode)
+	// Keep the HTTP backend router's access log out of test output. Tests
+	// that inspect it swap the writer before building a session.
+	gin.DefaultWriter = io.Discard
+}
+
+// Backend names for the table tests.
+const (
+	backendLocal = "local"
+	backendHTTP  = "http"
+)
+
+var backendNames = []string{backendLocal, backendHTTP}
+
+// env is one connected MCP client session plus the configuration behind it.
+type env struct {
+	cs      *mcp.ClientSession
+	cfg     config.Config
+	backend string
+}
+
+// eachBackend runs fn once per Backend implementation. LocalBackend calls the
+// sends service directly; HTTPBackend goes through a real gin router served by
+// httptest, so both must produce identical tool behaviour.
+func eachBackend(t *testing.T, mutate func(*config.Config), fn func(t *testing.T, e env)) {
+	t.Helper()
+	for _, name := range backendNames {
+		t.Run(name, func(t *testing.T) {
+			fn(t, newEnv(t, name, mutate))
+		})
+	}
+}
+
+// newEnv starts an MCP server over the named backend on a fresh test database
+// and returns a connected client session. It resets the shared rate limiter.
+func newEnv(t *testing.T, backend string, mutate func(*config.Config)) env {
 	t.Helper()
 	ratelimit.Create.Reset()
 	cfg := testutil.Config(t)
@@ -29,10 +67,30 @@ func newSession(t *testing.T, mutate func(*config.Config)) (*mcp.ClientSession, 
 		mutate(&cfg)
 	}
 	db := testutil.DB(t)
-	srv := mcpserver.New(mcpserver.NewLocalBackend(cfg, db), mcpserver.Options{
+
+	var (
+		b      mcpserver.Backend
+		limits = mcpserver.LimitsFromConfig(cfg)
+	)
+	switch backend {
+	case backendLocal:
+		b = mcpserver.NewLocalBackend(cfg, db)
+	case backendHTTP:
+		ts := httptest.NewServer(routes.SetupRouter(cfg, db))
+		t.Cleanup(ts.Close)
+		hb := mcpserver.NewHTTPBackend(ts.URL, ts.Client())
+		var err error
+		limits, err = hb.FetchLimits(context.Background())
+		require.NoError(t, err)
+		b = hb
+	default:
+		t.Fatalf("unknown backend %q", backend)
+	}
+
+	srv := mcpserver.New(b, mcpserver.Options{
 		Version:   cfg.Version,
 		PublicURL: cfg.PublicURL,
-		Limits:    mcpserver.LimitsFromConfig(cfg),
+		Limits:    limits,
 	})
 
 	ctx := context.Background()
@@ -43,7 +101,7 @@ func newSession(t *testing.T, mutate func(*config.Config)) (*mcp.ClientSession, 
 	cs, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil).Connect(ctx, ct, nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { cs.Close() })
-	return cs, cfg
+	return env{cs: cs, cfg: cfg, backend: backend}
 }
 
 // call invokes a tool and returns the raw result.
