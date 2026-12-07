@@ -334,3 +334,43 @@ func TestErrorsDoNotLeakSecrets(t *testing.T) {
 		}
 	}
 }
+
+func TestMigrateLegacyPasswordsResumesAfterRowFailure(t *testing.T) {
+	_, db, _ := newService(t)
+	hashes := []string{"resumeoneaaaaaaa", "resumetwoaaaaaaa", "resumethreeaaaaa"}
+	for _, h := range hashes {
+		insertLegacyText(t, db, h, "x", cryptoPassword, []byte(security.PadKey(cryptoPassword)))
+	}
+	if err := db.Exec(`CREATE TRIGGER block_one BEFORE UPDATE ON sends
+		WHEN OLD.hash = 'resumetwoaaaaaaa'
+		BEGIN SELECT RAISE(ABORT, 'blocked'); END`).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := context.Background()
+	n, err := MigrateLegacyPasswords(ctx, db)
+	if n != 2 || err == nil {
+		t.Fatalf("first pass: want 2 migrated and an error, got n=%d err=%v", n, err)
+	}
+	if !strings.Contains(err.Error(), "1 legacy send passwords not migrated") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	for _, secret := range []string{cryptoPassword, "resumetwoaaaaaaa"} {
+		if strings.Contains(err.Error(), secret) {
+			t.Fatalf("error leaks a secret: %v", err)
+		}
+	}
+
+	if err := db.Exec(`DROP TRIGGER block_one`).Error; err != nil {
+		t.Fatal(err)
+	}
+	n, err = MigrateLegacyPasswords(ctx, db)
+	if n != 1 || err != nil {
+		t.Fatalf("second pass: want 1 migrated and no error, got n=%d err=%v", n, err)
+	}
+	for _, h := range hashes {
+		if row := loadRow(t, db, h); row.CryptoFormat != models.CryptoFormatLegacyHashed {
+			t.Fatalf("row %s: format=%d", h, row.CryptoFormat)
+		}
+	}
+}

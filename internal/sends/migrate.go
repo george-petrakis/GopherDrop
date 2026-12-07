@@ -20,6 +20,11 @@ import (
 // content stays AES-CFB until it is read or expires, because re-encrypting a
 // password-protected send would need its password.
 //
+// A failing row does not stop the pass: every selected row is attempted, and
+// the returned error is nil only when the list query and every row succeeded,
+// so callers can retry until it is nil. Context cancellation returns
+// immediately.
+//
 // It logs nothing and its errors never contain passwords or hashes.
 func MigrateLegacyPasswords(ctx context.Context, db *gorm.DB) (int, error) {
 	var rows []models.Send
@@ -30,26 +35,44 @@ func MigrateLegacyPasswords(ctx context.Context, db *gorm.DB) (int, error) {
 		return 0, fmt.Errorf("list legacy passwords: %w", err)
 	}
 
-	migrated := 0
+	migrated, failed := 0, 0
+	var firstErr error
 	for _, row := range rows {
 		if err := ctx.Err(); err != nil {
 			return migrated, err
 		}
-		encoded, _, err := security.HashPassword(ctx, row.Password)
+		n, err := migrateRow(ctx, db, row)
 		if err != nil {
-			return migrated, fmt.Errorf("hash legacy password: %w", err)
+			failed++
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
 		}
-		res := db.Model(&models.Send{}).
-			Where("hash = ? AND password = ? AND (crypto_format IS NULL OR crypto_format = ?)",
-				row.Hash, row.Password, models.CryptoFormatLegacy).
-			UpdateColumns(map[string]interface{}{
-				"password":      encoded,
-				"crypto_format": models.CryptoFormatLegacyHashed,
-			})
-		if res.Error != nil {
-			return migrated, fmt.Errorf("update legacy password: %w", res.Error)
-		}
-		migrated += int(res.RowsAffected)
+		migrated += n
+	}
+	if failed > 0 {
+		return migrated, fmt.Errorf("%d legacy send passwords not migrated: %w", failed, firstErr)
 	}
 	return migrated, nil
+}
+
+// migrateRow hashes the password of one legacy row and returns the number of
+// rows updated (0 if the row changed concurrently).
+func migrateRow(ctx context.Context, db *gorm.DB, row models.Send) (int, error) {
+	encoded, _, err := security.HashPassword(ctx, row.Password)
+	if err != nil {
+		return 0, fmt.Errorf("hash legacy password: %w", err)
+	}
+	res := db.Model(&models.Send{}).
+		Where("hash = ? AND password = ? AND (crypto_format IS NULL OR crypto_format = ?)",
+			row.Hash, row.Password, models.CryptoFormatLegacy).
+		UpdateColumns(map[string]interface{}{
+			"password":      encoded,
+			"crypto_format": models.CryptoFormatLegacyHashed,
+		})
+	if res.Error != nil {
+		return 0, fmt.Errorf("update legacy password: %w", res.Error)
+	}
+	return int(res.RowsAffected), nil
 }

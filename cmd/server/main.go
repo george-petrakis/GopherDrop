@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/jinzhu/gorm"
+
 	"github.com/kek-Sec/gopherdrop/internal/config"
 	"github.com/kek-Sec/gopherdrop/internal/database"
 	"github.com/kek-Sec/gopherdrop/internal/models"
@@ -43,15 +45,9 @@ func main() {
 	}
 
 	// Hash legacy plaintext send passwords in place. Sends created before
-	// 1.3.0 stay readable through the legacy reader.
-	go func() {
-		n, err := sends.MigrateLegacyPasswords(context.Background(), db)
-		if err != nil {
-			log.Printf("crypto migration failed after hashing %d legacy send passwords", n)
-			return
-		}
-		log.Printf("crypto migration: hashed %d legacy send passwords", n)
-	}()
+	// 1.3.0 stay readable through the legacy reader. The pass is retried with
+	// backoff until every password is hashed; serving is not blocked.
+	go migrateLegacyPasswords(context.Background(), db)
 
 	go database.CleanupExpired(db)
 
@@ -70,4 +66,34 @@ func main() {
 	// Start the server
 	log.Printf("Listening on %s", cfg.ListenAddr)
 	log.Fatal(server.ListenAndServe())
+}
+
+const (
+	migrationBackoffStart = 30 * time.Second
+	migrationBackoffMax   = 10 * time.Minute
+)
+
+// migrateLegacyPasswords runs the legacy password migration until a pass
+// completes without error, doubling the wait between passes from 30 seconds
+// up to 10 minutes. It logs counts only, never error text, which may come
+// from the database driver.
+func migrateLegacyPasswords(ctx context.Context, db *gorm.DB) {
+	backoff := migrationBackoffStart
+	for {
+		n, err := sends.MigrateLegacyPasswords(ctx, db)
+		if err == nil {
+			log.Printf("crypto migration: hashed %d legacy send passwords", n)
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		log.Printf("crypto migration incomplete (%d hashed this pass), retrying in %s", n, backoff)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(backoff):
+		}
+		backoff = min(backoff*2, migrationBackoffMax)
+	}
 }
