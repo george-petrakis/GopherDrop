@@ -1,0 +1,135 @@
+# GopherDrop
+
+> GopherDrop shares secrets and files through one-time links at {{.Site}}. Content is encrypted at rest, each send
+> has an unguessable 16-character hash, every send expires, and a one-time send is deleted after its first successful
+> read. Everything below works with plain curl; no account or API key is needed.
+
+API base URL: `{{.API}}`
+Share link for a send: `{{.Site}}/view/<hash>`
+
+## Rules for agents
+
+- Put secrets in the request body, never in the URL. Query strings end up in proxy and browser logs.
+- To read a password-protected send, put the password in the `X-Send-Password` header, not in `?password=`.
+- Send the share link and the password through different channels.
+- `GET {{.API}}/send/<hash>` consumes a one-time send. To find out whether a send exists or needs a password, use
+  `/check`, which never consumes it.
+- Pick the shortest expiry that works and use `onetime=true` for credentials.
+- With curl `-F`, a value that starts with `@` or `<` is read from a file. Use `--form-string` for values you did not
+  write yourself.
+
+## Create a text send
+
+`POST {{.API}}/send/text`
+
+The text is either the raw request body (`Content-Type: text/plain`) or the form field `data`. Options go in form
+fields or query parameters:
+
+| Option | Values | Default |
+| --- | --- | --- |
+| `expires` | Positive Go duration: `30m`, `1h`, `24h`, `168h`. Units are `s`, `m`, `h` (there is no `d`). | `{{.DefaultExpiry}}` |
+| `onetime` | `true` or `false` | `false` |
+| `password` | Any non-blank text. Leading and trailing spaces are trimmed; a blank password is rejected. | none |
+
+Raw body, one-time, one hour:
+
+```bash
+curl -sS -X POST "{{.API}}/send/text?expires=1h&onetime=true" \
+  -H "Content-Type: text/plain" \
+  --data-binary "my secret text"
+```
+
+Form fields, with a password (keeps the password out of the URL):
+
+```bash
+curl -sS -X POST "{{.API}}/send/text" \
+  --data-urlencode "data=my secret text" \
+  --data-urlencode "password=correct horse battery staple" \
+  -d "expires=24h" -d "onetime=true"
+```
+
+Response (`200`, JSON; `one_time` and `password_protected` are strings):
+
+```json
+{"hash":"AbCdEfGh12345678","expires_at":"2030-01-01T12:00:00Z","one_time":"true","password_protected":"false"}
+```
+
+Give the user `{{.Site}}/view/<hash>`.
+
+## Create a file send
+
+`POST {{.API}}/send/file`, either as a multipart upload in the field `file` or as the raw request body. The same
+`expires`, `onetime` and `password` options apply.
+
+Multipart (options as form fields):
+
+```bash
+curl -sS -X POST "{{.API}}/send/file" \
+  -F "file=@./report.pdf" \
+  -F "expires=24h" -F "onetime=true" \
+  --form-string "password=correct horse battery staple"
+```
+
+Raw body (name from `?filename=` or the `X-Filename` header, default `upload.bin`):
+
+```bash
+curl -sS -X POST "{{.API}}/send/file?filename=report.pdf&expires=1h&onetime=true" \
+  -H "Content-Type: application/octet-stream" \
+  --data-binary @./report.pdf
+```
+
+The file name is reduced to its base name; quotes, backslashes and control characters become `_`, and it is cut to
+255 bytes. The response has the same shape as for text.
+
+## Check a send without consuming it
+
+```bash
+curl -sS "{{.API}}/send/<hash>/check"
+```
+
+`200` with `{"requiresPassword":true}` or `{"requiresPassword":false}`, or `404` if the send does not exist, has
+expired or was already read.
+
+## Read a send
+
+```bash
+curl -sS "{{.API}}/send/<hash>"
+curl -sS -H "X-Send-Password: correct horse battery staple" "{{.API}}/send/<hash>"
+curl -sS -OJ -H "X-Send-Password: correct horse battery staple" "{{.API}}/send/<hash>"   # file: keep its name
+```
+
+- A text send comes back as the plain response body. A file send comes back as `application/octet-stream` with
+  `Content-Disposition: attachment; filename="<name>"`.
+- For a password with non-ASCII characters, send it percent-encoded as UTF-8 in `X-Send-Password-Encoded` instead.
+  `?password=` still works but is deprecated.
+- A one-time send is deleted by its first successful read; the next read returns `404`. A wrong or missing password
+  returns `403` and does not consume the send.
+- A password supplied for a send that has none is ignored.
+
+## Limits
+
+- Largest text or file per send: {{.MaxSize}} bytes{{if .MaxSizeHuman}} ({{.MaxSizeHuman}}){{end}}.
+- Creating sends is rate limited to {{.CreateRate}} for the whole server, shared by all clients. Reads are not
+  rate limited.
+- Default expiry: {{.DefaultExpiry}}. There is no maximum, but choose a short one.
+- `GET {{.API}}/limits` returns these values as JSON.
+
+## Errors
+
+Create (`POST /send/text`, `POST /send/file`) errors are JSON, `{"error":"<message>"}`:
+
+| Status | Meaning |
+| --- | --- |
+| `400` | Invalid input: no data, empty file, blank password, bad `onetime` or `expires` value, or malformed form data |
+| `413` | Payload larger than the limit above |
+| `429` | Rate limited; wait a second and retry |
+| `500` | Server failed to store the send |
+
+Read (`GET /send/<hash>`) and check errors have an empty body:
+
+| Status | Meaning |
+| --- | --- |
+| `400` | `X-Send-Password-Encoded` is not valid percent-encoding |
+| `403` | Password required or wrong |
+| `404` | Unknown hash, expired, or a one-time send that was already read |
+| `500` | Server error |

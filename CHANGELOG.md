@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.4.0]
+
+### Added
+- `GET /llms.txt`: plain-text instructions an LLM agent can follow with curl alone (create text and file sends, passwords, expiry, one-time reads, check, read, limits and error codes). Built from the limits the server enforces. Public, `text/plain`, with an `ETag` and `Cache-Control: public, max-age=3600`; `If-None-Match` gets a 304.
+- URLs in `/llms.txt` come from `PUBLIC_URL`, otherwise from the request's `Host` and `X-Forwarded-Proto`, plus the `X-Forwarded-Prefix` the proxy sends. Malformed values fall back to a placeholder, so a forged header cannot inject text.
+- The bundled nginx serves `/llms.txt` at the site root and sends `X-Forwarded-Prefix: /api` to the backend.
+
 ## [1.3.0]
 
 ### Added
