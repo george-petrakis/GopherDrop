@@ -2,12 +2,14 @@
 package handlers
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"log"
+	"math"
+	"mime"
 	"net/http"
-	"os"
-	"path/filepath"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -16,9 +18,91 @@ import (
 	"github.com/jinzhu/gorm"
 
 	"github.com/kek-Sec/gopherdrop/internal/config"
-	"github.com/kek-Sec/gopherdrop/internal/models"
-	"github.com/kek-Sec/gopherdrop/internal/security"
+	"github.com/kek-Sec/gopherdrop/internal/sends"
 )
+
+const (
+	// passwordHeader carries the password for reading a send without putting it in the URL.
+	passwordHeader = "X-Send-Password"
+	// passwordEncodedHeader carries the password percent-encoded as UTF-8. Browsers cannot send
+	// arbitrary Unicode in a header value, so the bundled UI uses this one.
+	passwordEncodedHeader = "X-Send-Password-Encoded"
+)
+
+const (
+	textTooLargeMsg = "Text size exceeds the maximum allowed limit"
+	fileTooLargeMsg = "File size exceeds the maximum allowed limit"
+	bodyTooLargeMsg = "Payload exceeds the maximum allowed limit"
+)
+
+const (
+	// formOverhead is the allowance for form fields and multipart framing on top of the payload.
+	formOverhead = 1 << 20
+	// multipartMemory is how much of a multipart form is held in memory; the rest goes to temp files.
+	multipartMemory = 32 << 20
+)
+
+// requestBodyLimit returns the most bytes a create request body may have. URL-encoded forms get
+// three times the payload size because percent-encoding turns one byte into three. It saturates at
+// math.MaxInt64.
+func requestBodyLimit(maxFileSize int64, urlEncoded bool) int64 {
+	payload := maxFileSize
+	if urlEncoded {
+		if payload > (math.MaxInt64-formOverhead)/3 {
+			return math.MaxInt64
+		}
+		payload *= 3
+	}
+	if payload > math.MaxInt64-formOverhead {
+		return math.MaxInt64
+	}
+	return payload + formOverhead
+}
+
+// tooLargeMessage is the 413 message for a create request of the given forced type.
+func tooLargeMessage(forcedType string) string {
+	switch forcedType {
+	case "text":
+		return textTooLargeMsg
+	case "file":
+		return fileTooLargeMsg
+	default:
+		return bodyTooLargeMsg
+	}
+}
+
+// capAndParseForm bounds the request body and parses form bodies before any PostForm call, so an
+// oversized upload is rejected after reading about the limit instead of being buffered in full. It
+// writes the error response and returns false on failure. Bodies that are neither multipart nor
+// URL-encoded (raw text or binary uploads) are only bounded, not parsed.
+func capAndParseForm(c *gin.Context, cfg config.Config, forcedType string) bool {
+	mediaType, _, _ := mime.ParseMediaType(c.GetHeader("Content-Type"))
+	urlEncoded := mediaType == "application/x-www-form-urlencoded"
+	limit := requestBodyLimit(cfg.MaxFileSize, urlEncoded)
+
+	if c.Request.ContentLength > limit {
+		c.AbortWithStatusJSON(http.StatusRequestEntityTooLarge, gin.H{"error": tooLargeMessage(forcedType)})
+		return false
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)
+
+	var err error
+	switch {
+	case strings.HasPrefix(mediaType, "multipart/"):
+		err = c.Request.ParseMultipartForm(multipartMemory)
+	case urlEncoded:
+		err = c.Request.ParseForm()
+	}
+	if err == nil {
+		return true
+	}
+	if errors.As(err, new(*http.MaxBytesError)) {
+		c.AbortWithStatusJSON(http.StatusRequestEntityTooLarge, gin.H{"error": tooLargeMessage(forcedType)})
+		return false
+	}
+	c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "Invalid form data"})
+	return false
+}
 
 // CreateSend handles creation of a new send.
 // It accepts form data for type (text/file), optional password, one-time use, and expiration.
@@ -37,7 +121,13 @@ func CreateFileSend(cfg config.Config, db *gorm.DB) gin.HandlerFunc {
 }
 
 func createSendWithType(cfg config.Config, db *gorm.DB, forcedType string) gin.HandlerFunc {
+	svc := sends.New(cfg, db)
+
 	return func(c *gin.Context) {
+		if !capAndParseForm(c, cfg, forcedType) {
+			return
+		}
+
 		stype := strings.TrimSpace(forcedType)
 		if stype == "" {
 			stype = strings.TrimSpace(c.PostForm("type"))
@@ -46,14 +136,15 @@ func createSendWithType(cfg config.Config, db *gorm.DB, forcedType string) gin.H
 			}
 		}
 
-		pw := firstNonEmpty(c.PostForm("password"), c.Query("password"))
+		// The password is passed on raw: the service trims it and rejects a blank one.
+		pw := c.PostForm("password")
+		if pw == "" {
+			pw = c.Query("password")
+		}
 		ot := firstNonEmpty(c.PostForm("onetime"), c.Query("onetime"))
 		exp := firstNonEmpty(c.PostForm("expires"), c.Query("expires"))
 
-		log.Println("CreateSend called with type:", stype)
-
 		if stype == "" {
-			log.Println("Error: 'type' field is missing")
 			c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "Type field is required"})
 			return
 		}
@@ -62,138 +153,76 @@ func createSendWithType(cfg config.Config, db *gorm.DB, forcedType string) gin.H
 		if ot == "" {
 			oneTime = false
 		} else if err != nil {
-			log.Println("Error parsing onetime flag:", err)
 			c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "Invalid onetime value"})
 			return
 		}
-		log.Println("One-Time:", oneTime)
 
-		var expiresAt time.Time
+		var expiresIn time.Duration
 		if exp != "" {
 			d, err := time.ParseDuration(exp)
-			if err != nil {
-				log.Println("Error parsing expiration duration:", err)
+			if err != nil || d <= 0 {
 				c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "Invalid expiration duration"})
 				return
 			}
-			expiresAt = time.Now().Add(d)
-		} else {
-			expiresAt = time.Now().Add(24 * time.Hour)
+			expiresIn = d
 		}
-		log.Println("Expires At:", expiresAt)
 
-		hash, err := security.GenerateHash(16)
-		if err != nil {
-			log.Println("Error generating hash:", err)
-			c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"error": "Failed to generate hash"})
-			return
+		in := sends.CreateInput{
+			Type:      stype,
+			Password:  pw,
+			OneTime:   oneTime,
+			ExpiresIn: expiresIn,
 		}
-		log.Println("Generated Hash:", hash)
 
-		key := deriveKey(pw, cfg)
-
-		if stype == "text" {
+		switch stype {
+		case "text":
 			text, err := readTextPayload(c, cfg.MaxFileSize)
 			if err != nil {
-				log.Println("Error reading text payload:", err)
-				c.AbortWithStatusJSON(http.StatusRequestEntityTooLarge, gin.H{"error": "Text size exceeds the maximum allowed limit"})
+				c.AbortWithStatusJSON(http.StatusRequestEntityTooLarge, gin.H{"error": textTooLargeMsg})
 				return
 			}
 			if text == "" {
-				log.Println("Error: 'data' field is empty for text type")
 				c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "Data field is required for text type"})
 				return
 			}
-
-			enc, err := security.EncryptData([]byte(text), key)
+			in.Data = []byte(text)
+		case "file":
+			data, name, err := readFilePayload(c, cfg.MaxFileSize)
 			if err != nil {
-				log.Println("Error encrypting text data:", err)
-				c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"error": "Failed to encrypt text data"})
-				return
-			}
-
-			s := models.Send{
-				Hash:      hash,
-				Type:      "text",
-				Data:      enc,
-				Password:  pw,
-				OneTime:   oneTime,
-				ExpiresAt: expiresAt,
-			}
-			if err := db.Create(&s).Error; err != nil {
-				log.Println("Error saving text send:", err)
-				c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"error": "Failed to save send"})
-				return
-			}
-			recordSendStats(db, "text", int64(len(text)))
-			log.Println("Text send created successfully with hash:", hash)
-			c.JSON(http.StatusOK, gin.H{"hash": s.Hash})
-			return
-		}
-
-		if stype == "file" {
-			fileData, fileName, err := readFilePayload(c, cfg.MaxFileSize)
-			if err != nil {
-				log.Println("Error retrieving file from request:", err)
 				c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "Failed to retrieve file from form data"})
 				return
 			}
-			if int64(len(fileData)) > cfg.MaxFileSize {
-				log.Printf("Error: File size (%d bytes) exceeds maximum allowed size (%d bytes)\n", len(fileData), cfg.MaxFileSize)
-				c.AbortWithStatusJSON(http.StatusRequestEntityTooLarge, gin.H{"error": "File size exceeds the maximum allowed limit"})
-				return
-			}
-
-			log.Println("Received file:", fileName, "Size:", len(fileData))
-
-			enc, err := security.EncryptData(fileData, key)
-			if err != nil {
-				log.Println("Error encrypting file data:", err)
-				c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"error": "Failed to encrypt file data"})
-				return
-			}
-
-			storagePath := cfg.StoragePath
-			if strings.TrimSpace(storagePath) == "" {
-				storagePath = os.TempDir()
-			}
-			if err := os.MkdirAll(storagePath, 0700); err != nil {
-				log.Println("Error preparing storage path:", err)
-				c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"error": "Failed to prepare storage path"})
-				return
-			}
-
-			fp := filepath.Join(storagePath, hash)
-			if err := os.WriteFile(fp, []byte(enc), 0600); err != nil {
-				log.Println("Error writing encrypted file to storage:", err)
-				c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"error": "Failed to write encrypted file to storage"})
-				return
-			}
-
-			log.Println("File saved successfully to:", fp)
-
-			s := models.Send{
-				Hash:      hash,
-				Type:      "file",
-				FilePath:  fp,
-				FileName:  sanitizeFilename(fileName),
-				Password:  pw,
-				OneTime:   oneTime,
-				ExpiresAt: expiresAt,
-			}
-			if err := db.Create(&s).Error; err != nil {
-				log.Println("Error saving file send:", err)
-				c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"error": "Failed to save send"})
-				return
-			}
-			recordSendStats(db, "file", int64(len(fileData)))
-			log.Println("File send created successfully with hash:", hash)
-			c.JSON(http.StatusOK, gin.H{"hash": s.Hash})
+			in.Data = data
+			in.FileName = name
+		default:
+			c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "Unsupported send type"})
 			return
 		}
 
-		log.Println("Error: Unsupported send type:", stype)
-		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "Unsupported send type"})
+		created, err := svc.Create(c.Request.Context(), in)
+		if err != nil {
+			switch {
+			case errors.Is(err, sends.ErrInvalid):
+				c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			case errors.Is(err, sends.ErrTooLarge):
+				msg := textTooLargeMsg
+				if stype == "file" {
+					msg = fileTooLargeMsg
+				}
+				c.AbortWithStatusJSON(http.StatusRequestEntityTooLarge, gin.H{"error": msg})
+			default:
+				log.Printf("create send: %v", err)
+				c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"error": "Failed to save send"})
+			}
+			return
+		}
+
+		c.JSON(http.StatusOK, gin.H{
+			"hash":               created.Hash,
+			"expires_at":         created.ExpiresAt.UTC().Format(time.RFC3339),
+			"one_time":           strconv.FormatBool(created.OneTime),
+			"password_protected": strconv.FormatBool(created.PasswordProtected),
+		})
 	}
 }
 
@@ -256,99 +285,68 @@ func readFilePayload(c *gin.Context, maxSize int64) ([]byte, string, error) {
 	return raw, fileName, nil
 }
 
-func sanitizeFilename(name string) string {
-	base := filepath.Base(strings.TrimSpace(name))
-	if base == "" || base == "." || base == string(filepath.Separator) {
-		return "upload.bin"
+// passwordFromRequest returns the password supplied for reading a send. The
+// headers are preferred because query strings end up in proxy and browser logs:
+// X-Send-Password-Encoded (percent-encoded UTF-8), then X-Send-Password, then
+// the deprecated password query parameter. It reports an error when the encoded
+// header is not valid percent-encoding.
+func passwordFromRequest(c *gin.Context) (string, error) {
+	if h := c.GetHeader(passwordEncodedHeader); h != "" {
+		return url.PathUnescape(h)
 	}
-	return base
+	if h := c.GetHeader(passwordHeader); h != "" {
+		return h, nil
+	}
+	return c.Query("password"), nil
 }
 
 // GetSend handles retrieving and decrypting a send by its hash.
 func GetSend(cfg config.Config, db *gorm.DB) gin.HandlerFunc {
+	svc := sends.New(cfg, db)
+
 	return func(c *gin.Context) {
-		hash := c.Param("id")
-		var s models.Send
-
-		if db.First(&s, "hash = ?", hash).RecordNotFound() {
-			c.AbortWithStatus(http.StatusNotFound)
+		password, err := passwordFromRequest(c)
+		if err != nil {
+			c.AbortWithStatus(http.StatusBadRequest)
+			return
+		}
+		got, err := svc.Get(c.Request.Context(), c.Param("id"), password)
+		if err != nil {
+			switch {
+			case errors.Is(err, sends.ErrNotFound):
+				c.AbortWithStatus(http.StatusNotFound)
+			case errors.Is(err, sends.ErrForbidden):
+				c.AbortWithStatus(http.StatusForbidden)
+			default:
+				log.Printf("get send: %v", err)
+				c.AbortWithStatus(http.StatusInternalServerError)
+			}
 			return
 		}
 
-		if time.Now().After(s.ExpiresAt) {
-			deleteSendAndFile(db, &s)
-			c.AbortWithStatus(http.StatusNotFound)
+		if got.Type == "text" {
+			c.String(http.StatusOK, string(got.Data))
 			return
 		}
-
-		pw := c.Query("password")
-		if s.Password != "" && s.Password != pw {
-			c.AbortWithStatus(http.StatusForbidden)
-			return
-		}
-
-		key := deriveKey(pw, cfg)
-
-		if s.Type == "text" {
-			d, err := security.DecryptData(s.Data, key)
-			if err != nil {
-				c.AbortWithStatus(http.StatusInternalServerError)
-				return
-			}
-			c.String(http.StatusOK, string(d))
-		} else {
-			d, err := os.ReadFile(s.FilePath)
-			if err != nil {
-				c.AbortWithStatus(http.StatusInternalServerError)
-				return
-			}
-			dec, err := security.DecryptData(string(d), key)
-			if err != nil {
-				c.AbortWithStatus(http.StatusInternalServerError)
-				return
-			}
-			c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, s.FileName))
-			c.Data(http.StatusOK, "application/octet-stream", dec)
-		}
-
-		if s.OneTime {
-			deleteSendAndFile(db, &s)
-		}
+		c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, got.FileName))
+		c.Data(http.StatusOK, "application/octet-stream", got.Data)
 	}
-}
-
-func deriveKey(pw string, cfg config.Config) []byte {
-	if pw != "" {
-		return []byte(security.PadKey(pw))
-	}
-	return []byte(security.PadKey(cfg.SecretKey))
-}
-
-func deleteSendAndFile(db *gorm.DB, s *models.Send) {
-	if s.Type == "file" && s.FilePath != "" {
-		os.Remove(s.FilePath)
-	}
-	db.Delete(&s)
 }
 
 // CheckPasswordProtection checks if a send requires a password.
 func CheckPasswordProtection(db *gorm.DB) gin.HandlerFunc {
+	svc := sends.New(config.Config{}, db)
+
 	return func(c *gin.Context) {
-		hash := c.Param("id")
-		var s models.Send
-
-		if db.First(&s, "hash = ?", hash).RecordNotFound() {
-			c.AbortWithStatus(http.StatusNotFound)
+		requires, err := svc.Check(c.Request.Context(), c.Param("id"))
+		if err != nil {
+			if errors.Is(err, sends.ErrNotFound) {
+				c.AbortWithStatus(http.StatusNotFound)
+				return
+			}
+			c.AbortWithStatus(http.StatusInternalServerError)
 			return
 		}
-
-		if time.Now().After(s.ExpiresAt) {
-			deleteSendAndFile(db, &s)
-			c.AbortWithStatus(http.StatusNotFound)
-			return
-		}
-
-		// Return whether the send requires a password
-		c.JSON(http.StatusOK, gin.H{"requiresPassword": s.Password != ""})
+		c.JSON(http.StatusOK, gin.H{"requiresPassword": requires})
 	}
 }

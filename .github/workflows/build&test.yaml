@@ -17,10 +17,13 @@ jobs:
       - name: 🐹 Set Up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.22'
+          go-version: '1.26'
 
       - name: 📦 Install Go Dependencies
         run: go mod tidy
+
+      - name: 🛠️ Build All Go Packages
+        run: go build ./...
 
       - name: 🛠️ Build Go Project
         run: go build -o server ./cmd/server/main.go
@@ -59,7 +62,7 @@ jobs:
       - name: 🐹 Set Up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.22'
+          go-version: '1.26'
 
       - name: 📦 Install Go Dependencies
         run: go mod tidy
@@ -90,13 +93,13 @@ jobs:
       - name: 🐹 Set Up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.22'
+          go-version: '1.26'
 
       - name: 📦 Install Go Dependencies
         run: go mod tidy
 
       - name: 🔍 Run Golang Security Scanner
-        uses: securego/gosec@v2.21.4
+        uses: securego/gosec@v2.30.0
         with:
           args: '-no-fail -fmt sarif -out results.sarif ./...'
       

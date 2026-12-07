@@ -37,21 +37,21 @@ export async function createSend(formData) {
 
 /**
  * Retrieves a "send" by its hash.
+ * The password never goes into the URL. It is sent in the X-Send-Password-Encoded
+ * header, percent-encoded as UTF-8, because browsers only allow Latin-1 in raw
+ * header values. The server decodes it.
  * @param {string} hash - The hash of the send to retrieve.
  * @param {string} [password=''] - The password for the send.
  * @returns {Promise<object>} An object containing the send data or a notFound flag.
  * @throws {Error} If the retrieval fails.
  */
 export async function getSend(hash, password = '') {
-  let url = `${API_URL}/send/${hash}`;
-
-  // Manually append the password as a query parameter if it exists.
+  const headers = {};
   if (password) {
-    const params = new URLSearchParams({ password });
-    url += `?${params.toString()}`;
+    headers['X-Send-Password-Encoded'] = encodeURIComponent(password);
   }
 
-  const res = await fetch(url); // Use the resilient URL string.
+  const res = await fetch(`${API_URL}/send/${hash}`, { headers });
 
   if (res.status === 404) {
     console.log('Secret not found.');

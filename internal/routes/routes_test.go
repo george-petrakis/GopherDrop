@@ -14,8 +14,8 @@ import (
 
 	"github.com/kek-Sec/gopherdrop/internal/config"
 	"github.com/kek-Sec/gopherdrop/internal/models"
+	"github.com/kek-Sec/gopherdrop/internal/ratelimit"
 	"github.com/stretchr/testify/assert"
-	"golang.org/x/time/rate"
 )
 
 func setupTestDB() *gorm.DB {
@@ -51,7 +51,7 @@ func setupTestDB() *gorm.DB {
 }
 
 func setupTestRouter() *gin.Engine {
-	limiter = rate.NewLimiter(1, 6)
+	ratelimit.Create.Reset()
 	cfg := config.Config{
 		SecretKey:    "supersecretkey",
 		MaxFileSize:  1024 * 1024,
@@ -142,7 +142,7 @@ func TestRateLimiter(t *testing.T) {
 }
 
 func TestStatsRouteDisabledWhenConfigured(t *testing.T) {
-	limiter = rate.NewLimiter(1, 6)
+	ratelimit.Create.Reset()
 	cfg := config.Config{
 		SecretKey:    "supersecretkey",
 		MaxFileSize:  1024 * 1024,

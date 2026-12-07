@@ -31,7 +31,9 @@ services:
       DB_PASSWORD: pass
       DB_NAME: gopherdropdb
       DB_SSLMODE: disable
-      SECRET_KEY: supersecretkeysupersecretkey32
+      SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY, generate one with openssl rand -hex 32}
+      LEGACY_SECRET_KEY: ${LEGACY_SECRET_KEY:-}
+      LEGACY_EMPTY_SECRET_KEY: ${LEGACY_EMPTY_SECRET_KEY:-false}
       LISTEN_ADDR: :8080
       STORAGE_PATH: /app/storage
       MAX_FILE_SIZE: 10485760

@@ -1,5 +1,41 @@
 # Changelog
 
+## [1.3.0]
+
+### Added
+- **MCP server.** AI agents can create and read sends over the Model Context Protocol.
+  - Streamable HTTP endpoint `POST /mcp` (reachable as `/api/mcp` behind the bundled nginx), off by default. Enable with `MCP_ENABLED=true`; `MCP_AUTH_TOKEN` (at least 32 characters) is mandatory and the server refuses to start without it. `PUBLIC_URL` makes the create tools return share links.
+  - `gopherdrop-mcp`, a stdio binary built from `./cmd/gopherdrop-mcp` that talks to a GopherDrop instance over its REST API (`GOPHERDROP_URL`, optional `GOPHERDROP_API_URL`). It needs no database credentials or `SECRET_KEY`.
+  - Four tools: `create_text_send`, `create_file_send`, `check_send` and `get_send`; two resources: `gopherdrop://limits` and `gopherdrop://stats`. There is no tool that reads local files.
+  - MCP creates share the REST rate limiter, size cap and expiry rules.
+- New public `GET /limits` endpoint (max file size, default expiry, create rate, stats flag).
+- `GET /send/:id` accepts the password in an `X-Send-Password` header, or percent-encoded as UTF-8 in `X-Send-Password-Encoded` (preferred, used by the bundled UI and `gopherdrop-mcp`; it wins over `X-Send-Password`). The `password` query parameter still works but is deprecated.
+- Create endpoints now also return `expires_at` (RFC 3339, UTC).
+- The create response includes `one_time` and `password_protected`, as strings.
+- `LEGACY_SECRET_KEY` and `LEGACY_EMPTY_SECRET_KEY` declare the `SECRET_KEY` that pre-1.3.0 versions used, so old sends without a password stay readable after the key is replaced. They are read-only and never used to encrypt. See "Upgrading to 1.3.0" in the Readme.
+
+### Security
+- **Passwords are hashed with argon2id** and compared in constant time, instead of being stored in plain text and compared with `!=`.
+- **Real key derivation.** Encryption keys come from argon2id and HKDF-SHA256 with a random per-send salt, replacing zero-padding of the password or `SECRET_KEY`.
+- **Authenticated encryption.** Sends are encrypted with AES-256-GCM (`v2:` format) bound to the send, replacing unauthenticated AES-CFB.
+- **Migration, read-old/write-new.** Sends created before 1.3.0 stay readable through an isolated legacy AES-CFB reader; all new sends use the new format. On startup the server hashes every legacy plaintext password in place, so a database dump no longer reveals passwords; the migration retries until every legacy password is hashed. Legacy ciphertexts remain AES-CFB until they are read or expire. Relying on expiry alone was rejected because the expiry duration has no maximum.
+- **The cipher is chosen by the stored row, not by the data.** Each send stores its crypto format in a new `crypto_format` column; existing rows are legacy. A send whose data does not match its format (for example a stripped `v2:` prefix) is an internal error and is never decrypted with the unauthenticated legacy cipher or burned.
+- A legacy plaintext password that happens to start with `$gd-argon2id$` is now migrated and verified like any other legacy password.
+- A supplied password is now ignored for sends that have none (previously it silently became the decryption key).
+- Log redaction: send hashes, passwords, query strings and the `Authorization` and `X-Send-Password` headers no longer reach the logs, and the "Generated Hash" log line is gone.
+- Passwords are trimmed on create and read on every transport (REST, MCP tools, MCP over the REST API), and a whitespace-only password is rejected (400 or a tool error) instead of creating an unprotected send.
+- The bundled UI no longer puts passwords in URLs, and the bundled nginx no longer logs query strings, send hashes or referrers (it logs `/api/send/:id` and `/view/:id`) and only logs site errors at `crit` level.
+- One-time sends are burned atomically, so two concurrent reads cannot both succeed.
+- A concurrent reader that loses the race for a one-time file send gets 404 instead of a 500.
+- Create requests are capped before form parsing: oversized uploads are rejected with 413 after reading about the limit instead of being buffered in full, and malformed form bodies get 400.
+
+### Changed
+- Built with Go 1.26 (required by the MCP SDK and the updated `golang.org/x/crypto`); the Dockerfile and CI follow.
+- `SECRET_KEY` is now required and needs at least 32 characters. The server refuses to start without a valid key and rejects the published example values (`supersecretkeysupersecretkey32`, `change-me-to-a-long-random-string`, `supersecret`). The compose files no longer ship a key and fail when `SECRET_KEY` is unset.
+- An `expires` of zero or less is rejected with 400 instead of creating an already expired send.
+- Empty file uploads are rejected with 400, and the `data` form field is size checked (413 above `MAX_FILE_SIZE`).
+- Request handling now lives in the new `internal/sends` service shared by REST and MCP.
+
 ## [1.2.0]
 
 ### Changed
