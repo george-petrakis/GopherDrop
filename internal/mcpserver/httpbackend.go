@@ -10,6 +10,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/url"
+	"strconv"
 	"sync/atomic"
 	"time"
 
@@ -112,6 +113,12 @@ func (b *HTTPBackend) FetchLimits(ctx context.Context) (Limits, error) {
 
 // Create posts the send as a form (text) or multipart body (file).
 func (b *HTTPBackend) Create(ctx context.Context, in sends.CreateInput) (sends.Created, error) {
+	pw, err := sends.PasswordForCreate(in.Password)
+	if err != nil {
+		return sends.Created{}, err
+	}
+	in.Password = pw
+
 	var (
 		path        string
 		body        bytes.Buffer
@@ -157,8 +164,10 @@ func (b *HTTPBackend) Create(ctx context.Context, in sends.CreateInput) (sends.C
 		return sends.Created{}, err
 	}
 	var out struct {
-		Hash      string `json:"hash"`
-		ExpiresAt string `json:"expires_at"`
+		Hash              string `json:"hash"`
+		ExpiresAt         string `json:"expires_at"`
+		OneTime           string `json:"one_time"`
+		PasswordProtected string `json:"password_protected"`
 	}
 	if err := decodeJSON(resp.Body, &out); err != nil {
 		return sends.Created{}, err
@@ -167,11 +176,18 @@ func (b *HTTPBackend) Create(ctx context.Context, in sends.CreateInput) (sends.C
 	if err != nil || out.Hash == "" {
 		return sends.Created{}, fmt.Errorf("%w: unusable create response", ErrUpstream)
 	}
+	// The flags come from the server, never from the request, so the tool
+	// reports what was actually stored.
+	oneTime, errOT := strconv.ParseBool(out.OneTime)
+	protected, errPW := strconv.ParseBool(out.PasswordProtected)
+	if errOT != nil || errPW != nil {
+		return sends.Created{}, fmt.Errorf("%w: unusable create response", ErrUpstream)
+	}
 	return sends.Created{
 		Hash:              out.Hash,
 		ExpiresAt:         expires.UTC(),
-		OneTime:           in.OneTime,
-		PasswordProtected: in.Password != "",
+		OneTime:           oneTime,
+		PasswordProtected: protected,
 	}, nil
 }
 
@@ -191,6 +207,7 @@ func addCommonFields(in sends.CreateInput, set func(key, value string)) {
 // Get reads a send. A file is recognised by its application/octet-stream
 // content type, its name comes from Content-Disposition.
 func (b *HTTPBackend) Get(ctx context.Context, hash, password string) (sends.Retrieved, error) {
+	password = sends.PasswordForRead(password)
 	resp, err := b.do(ctx, http.MethodGet, "/send/"+url.PathEscape(hash), nil, "", password)
 	if err != nil {
 		return sends.Retrieved{}, err

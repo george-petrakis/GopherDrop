@@ -11,6 +11,7 @@
 - New public `GET /limits` endpoint (max file size, default expiry, create rate, stats flag).
 - `GET /send/:id` accepts the password in an `X-Send-Password` header. The `password` query parameter still works.
 - Create endpoints now also return `expires_at` (RFC 3339, UTC).
+- The create response includes `one_time` and `password_protected`, as strings.
 - `LEGACY_SECRET_KEY` and `LEGACY_EMPTY_SECRET_KEY` declare the `SECRET_KEY` that pre-1.3.0 versions used, so old sends without a password stay readable after the key is replaced. They are read-only and never used to encrypt. See "Upgrading to 1.3.0" in the Readme.
 
 ### Security
@@ -22,6 +23,7 @@
 - A legacy plaintext password that happens to start with `$gd-argon2id$` is now migrated and verified like any other legacy password.
 - A supplied password is now ignored for sends that have none (previously it silently became the decryption key).
 - Log redaction: send hashes, passwords, query strings and the `Authorization` and `X-Send-Password` headers no longer reach the logs, and the "Generated Hash" log line is gone.
+- Passwords are trimmed on create and read on every transport (REST, MCP tools, MCP over the REST API), and a whitespace-only password is rejected (400 or a tool error) instead of creating an unprotected send.
 - One-time sends are burned atomically, so two concurrent reads cannot both succeed.
 
 ### Changed

@@ -54,7 +54,11 @@ func createSendWithType(cfg config.Config, db *gorm.DB, forcedType string) gin.H
 			}
 		}
 
-		pw := firstNonEmpty(c.PostForm("password"), c.Query("password"))
+		// The password is passed on raw: the service trims it and rejects a blank one.
+		pw := c.PostForm("password")
+		if pw == "" {
+			pw = c.Query("password")
+		}
 		ot := firstNonEmpty(c.PostForm("onetime"), c.Query("onetime"))
 		exp := firstNonEmpty(c.PostForm("expires"), c.Query("expires"))
 
@@ -132,8 +136,10 @@ func createSendWithType(cfg config.Config, db *gorm.DB, forcedType string) gin.H
 		}
 
 		c.JSON(http.StatusOK, gin.H{
-			"hash":       created.Hash,
-			"expires_at": created.ExpiresAt.UTC().Format(time.RFC3339),
+			"hash":               created.Hash,
+			"expires_at":         created.ExpiresAt.UTC().Format(time.RFC3339),
+			"one_time":           strconv.FormatBool(created.OneTime),
+			"password_protected": strconv.FormatBool(created.PasswordProtected),
 		})
 	}
 }

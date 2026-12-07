@@ -15,6 +15,8 @@ import (
 // A password is hashed with argon2id and the payload is sealed with
 // AES-256-GCM under a key derived from it (or from the server secret when the
 // send has no password).
+// The password follows PasswordForCreate: it is trimmed, and a blank one is
+// rejected with ErrInvalid.
 // Rate limiting is a transport concern and is not applied here.
 func (s *Service) Create(ctx context.Context, in CreateInput) (Created, error) {
 	if in.Type != "text" && in.Type != "file" {
@@ -34,6 +36,11 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (Created, error) {
 		expiresIn = DefaultExpiry
 	}
 
+	pw, err := PasswordForCreate(in.Password)
+	if err != nil {
+		return Created{}, err
+	}
+
 	hash, err := security.GenerateHash(16)
 	if err != nil {
 		return Created{}, fmt.Errorf("generate hash: %w", err)
@@ -41,8 +48,8 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (Created, error) {
 
 	ikm := s.secretKey
 	storedPassword := ""
-	if in.Password != "" {
-		storedPassword, ikm, err = security.HashPassword(ctx, in.Password)
+	if pw != "" {
+		storedPassword, ikm, err = security.HashPassword(ctx, pw)
 		if err != nil {
 			return Created{}, fmt.Errorf("hash password: %w", err)
 		}
@@ -90,6 +97,6 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (Created, error) {
 		Hash:              hash,
 		ExpiresAt:         expiresAt.UTC(),
 		OneTime:           in.OneTime,
-		PasswordProtected: in.Password != "",
+		PasswordProtected: pw != "",
 	}, nil
 }

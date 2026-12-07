@@ -185,6 +185,11 @@ func registerTools(srv *mcp.Server, b Backend, opts Options) {
 
 // create runs a validated create and shapes the result.
 func create(ctx context.Context, b Backend, opts Options, maxSize int64, in sends.CreateInput) (*mcp.CallToolResult, createOutput, error) {
+	// Apply the password policy before the backend, so a rejected password
+	// never consumes a rate-limit token. Backends apply it again.
+	if _, err := sends.PasswordForCreate(in.Password); err != nil {
+		return nil, createOutput{}, toolError(err, maxSize)
+	}
 	created, err := b.Create(ctx, in)
 	if err != nil {
 		return nil, createOutput{}, toolError(err, maxSize)

@@ -216,8 +216,10 @@ Backward-compatible create endpoint (`/send`) still works with `type=text` or `t
 Response shape for create endpoints:
 
 ```json
-{"hash":"<send-hash>","expires_at":"2026-12-08T10:00:00Z"}
+{"hash":"<send-hash>","expires_at":"2026-12-08T10:00:00Z","one_time":"false","password_protected":"false"}
 ```
+
+`one_time` and `password_protected` are strings (`"true"` or `"false"`). A password is trimmed of leading and trailing whitespace on create and on read; a whitespace-only password is rejected with 400.
 
 Extract hash and print a ready-to-share URL:
 

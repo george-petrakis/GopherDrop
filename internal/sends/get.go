@@ -24,6 +24,8 @@ import (
 // and the decryption happen before the burn, so a failed read never destroys
 // a send.
 func (s *Service) Get(ctx context.Context, hash, password string) (Retrieved, error) {
+	password = PasswordForRead(password)
+
 	m, err := s.load(hash)
 	if err != nil {
 		return Retrieved{}, err
