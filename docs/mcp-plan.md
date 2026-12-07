@@ -267,8 +267,9 @@ One feature branch (`feat/mcp-server`), one PR to `main`, commits in this order,
 
 > **Migration of existing sends: read-old/write-new.** All new sends use argon2id password hashes,
 > HKDF-derived keys and AES-256-GCM (`v2:` format). Sends created before 1.3.0 stay readable: the
-> server detects the legacy format and decrypts it with the old AES-CFB path. Relying on expiry was
-> rejected because expiry is a user-supplied Go duration with no maximum (`876000h` is accepted), so
+> server decrypts them with the old AES-CFB path. Each send stores its crypto format in a new
+> `crypto_format` column; existing rows are legacy. The column, never the data, selects the cipher.
+> Relying on expiry was rejected because expiry is a user-supplied Go duration with no maximum (`876000h` is accepted), so
 > legacy links can outlive any deploy window, and there is no admin tooling to find or warn their
 > owners. Breaking them silently is worse than carrying a small, isolated legacy reader. At startup
 > the server also replaces every legacy plaintext password with an argon2id hash in place, so a

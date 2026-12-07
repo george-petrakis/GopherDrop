@@ -31,6 +31,10 @@ var (
 	ErrTooLarge = errors.New("payload too large")
 	// ErrInvalid marks invalid caller input. It is always wrapped with a static reason.
 	ErrInvalid = errors.New("invalid input")
+
+	// errInconsistentRecord marks a stored send whose fields contradict its crypto format. It is an
+	// internal error with static text and is never reported as ErrNotFound or ErrForbidden.
+	errInconsistentRecord = errors.New("inconsistent send record")
 )
 
 // CreateInput describes a send to create. Type is "text" or "file".

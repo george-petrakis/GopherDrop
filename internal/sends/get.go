@@ -2,7 +2,6 @@ package sends
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 
@@ -12,47 +11,37 @@ import (
 
 // Get returns the decrypted send for hash. Missing, expired and burned sends
 // return ErrNotFound (expired ones are deleted). A password-protected send
-// with a missing or wrong password returns ErrForbidden before any decryption,
-// so responses never reveal which part failed. A send without a password
-// ignores any supplied password. Both the v2 (AES-GCM) and the legacy
-// (AES-CFB) formats are readable. A one-time send is burned atomically: of
-// several concurrent readers exactly one succeeds. Decryption happens before
-// the burn, so a failed decrypt never destroys a send.
+// with a missing or wrong password returns ErrForbidden before any blob is
+// read or decrypted, so responses never reveal which part failed. A send
+// without a password ignores any supplied password.
+//
+// The cipher is selected by the row's persisted CryptoFormat, never by the
+// blob: the v2 format is AES-256-GCM and must authenticate, the legacy
+// formats are unauthenticated AES-CFB. A blob that does not match its row's
+// format (for example a stripped "v2:" prefix) is an internal error instead
+// of being decrypted with the wrong cipher. A one-time send is burned
+// atomically: of several concurrent readers exactly one succeeds. All checks
+// and the decryption happen before the burn, so a failed read never destroys
+// a send.
 func (s *Service) Get(ctx context.Context, hash, password string) (Retrieved, error) {
 	m, err := s.load(hash)
 	if err != nil {
 		return Retrieved{}, err
 	}
 
-	ikm, legacyPlaintext, err := s.authorize(ctx, m, password)
+	k, err := s.authorize(ctx, m, password)
 	if err != nil {
 		return Retrieved{}, err
 	}
 
-	blob := m.Data
-	if m.Type != "text" {
-		raw, err := os.ReadFile(m.FilePath)
-		if err != nil {
-			return Retrieved{}, fmt.Errorf("read send file: %w", stripPath(err))
-		}
-		blob = string(raw)
+	blob, err := s.readBlob(m)
+	if err != nil {
+		return Retrieved{}, err
 	}
 
-	var plain []byte
-	switch {
-	case security.IsEnvelope(blob):
-		if legacyPlaintext {
-			return Retrieved{}, errors.New("inconsistent send record")
-		}
-		plain, err = security.Open(ikm, envelopeAAD(m.Type, m.Hash), blob)
-		if err != nil {
-			return Retrieved{}, fmt.Errorf("decrypt send: %w", err)
-		}
-	default:
-		plain, err = decryptLegacy(blob, legacyKey(legacyPassword(m, password), s.legacySecret))
-		if err != nil {
-			return Retrieved{}, err
-		}
+	plain, err := s.decrypt(m, k, blob)
+	if err != nil {
+		return Retrieved{}, err
 	}
 
 	if m.OneTime {
@@ -71,6 +60,36 @@ func (s *Service) Get(ctx context.Context, hash, password string) (Retrieved, er
 		out.FileName = m.FileName
 	}
 	return out, nil
+}
+
+// readBlob returns the stored ciphertext of m, from the row for text sends and
+// from disk for file sends.
+func (s *Service) readBlob(m models.Send) (string, error) {
+	if m.Type == "text" {
+		return m.Data, nil
+	}
+	raw, err := os.ReadFile(m.FilePath)
+	if err != nil {
+		return "", fmt.Errorf("read send file: %w", stripPath(err))
+	}
+	return string(raw), nil
+}
+
+// decrypt opens blob with the cipher that m's CryptoFormat names. It first
+// checks that the blob has the shape that format requires.
+func (s *Service) decrypt(m models.Send, k keys, blob string) ([]byte, error) {
+	isV2 := m.CryptoFormat == models.CryptoFormatV2
+	if security.IsEnvelope(blob) != isV2 {
+		return nil, errInconsistentRecord
+	}
+	if isV2 {
+		plain, err := security.Open(k.ikm, envelopeAAD(m.Type, m.Hash), blob)
+		if err != nil {
+			return nil, fmt.Errorf("decrypt send: %w", err)
+		}
+		return plain, nil
+	}
+	return decryptLegacy(blob, k.legacyKey)
 }
 
 // load fetches a send by hash, deleting and hiding it when expired.
@@ -99,42 +118,66 @@ func (s *Service) removeFile(m models.Send) {
 	}
 }
 
-// authorize applies the password rules to m. It returns the input key
-// material for v2 envelopes (the argon2id output, or the server secret for a
-// send without a password) and whether m is a legacy plaintext-password row,
-// which cannot hold a v2 envelope. Wrong or missing passwords are ErrForbidden.
-func (s *Service) authorize(ctx context.Context, m models.Send, password string) (ikm []byte, legacyPlaintext bool, err error) {
-	switch {
-	case m.Password == "":
-		return s.secretKey, false, nil
+// keys is the key material authorize derives for a send: ikm for the v2
+// format, legacyKey for the legacy AES-CFB formats. Only one is set.
+type keys struct {
+	ikm       []byte
+	legacyKey []byte
+}
 
-	case security.IsPasswordHash(m.Password):
-		if password == "" {
-			return nil, false, ErrForbidden
+// authorize applies the password rules of m's CryptoFormat and returns the key
+// material to decrypt it. Wrong or missing passwords are ErrForbidden and are
+// decided here, before any blob access. A password field that does not fit the
+// format, or an unknown format, is errInconsistentRecord.
+func (s *Service) authorize(ctx context.Context, m models.Send, password string) (keys, error) {
+	switch m.CryptoFormat {
+	case models.CryptoFormatV2:
+		if m.Password == "" {
+			return keys{ikm: s.secretKey}, nil
 		}
-		ikm, ok, err := security.VerifyPassword(ctx, password, m.Password)
-		if err != nil {
-			return nil, false, fmt.Errorf("verify password: %w", err)
+		if !security.IsPasswordHash(m.Password) {
+			return keys{}, errInconsistentRecord
 		}
-		if !ok {
-			return nil, false, ErrForbidden
+		ikm, err := verifyStored(ctx, m.Password, password)
+		return keys{ikm: ikm}, err
+
+	case models.CryptoFormatLegacy:
+		if m.Password == "" {
+			return keys{legacyKey: legacyKey("", s.legacySecret)}, nil
 		}
-		return ikm, false, nil
+		// The stored value is a plaintext password even when it looks like a
+		// hash: only the format column says otherwise.
+		if password == "" || !legacyPasswordMatches(m.Password, password) {
+			return keys{}, ErrForbidden
+		}
+		return keys{legacyKey: legacyKey(password, s.legacySecret)}, nil
+
+	case models.CryptoFormatLegacyHashed:
+		if !security.IsPasswordHash(m.Password) {
+			return keys{}, errInconsistentRecord
+		}
+		if _, err := verifyStored(ctx, m.Password, password); err != nil {
+			return keys{}, err
+		}
+		return keys{legacyKey: legacyKey(password, s.legacySecret)}, nil
 
 	default:
-		if password == "" || !legacyPasswordMatches(m.Password, password) {
-			return nil, false, ErrForbidden
-		}
-		return nil, true, nil
+		return keys{}, errInconsistentRecord
 	}
 }
 
-// legacyPassword returns the password that forms the legacy AES key of m. A
-// send without a password was encrypted with the server secret, so a supplied
-// password is ignored for it.
-func legacyPassword(m models.Send, supplied string) string {
-	if m.Password == "" {
-		return ""
+// verifyStored checks password against an argon2id verifier and returns the
+// derived key material. A missing or wrong password is ErrForbidden.
+func verifyStored(ctx context.Context, encoded, password string) ([]byte, error) {
+	if password == "" {
+		return nil, ErrForbidden
 	}
-	return supplied
+	ikm, ok, err := security.VerifyPassword(ctx, password, encoded)
+	if err != nil {
+		return nil, fmt.Errorf("verify password: %w", err)
+	}
+	if !ok {
+		return nil, ErrForbidden
+	}
+	return ikm, nil
 }

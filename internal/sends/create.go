@@ -55,11 +55,12 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (Created, error) {
 
 	expiresAt := s.now().Add(expiresIn)
 	m := models.Send{
-		Hash:      hash,
-		Type:      in.Type,
-		Password:  storedPassword,
-		OneTime:   in.OneTime,
-		ExpiresAt: expiresAt,
+		Hash:         hash,
+		Type:         in.Type,
+		Password:     storedPassword,
+		OneTime:      in.OneTime,
+		ExpiresAt:    expiresAt,
+		CryptoFormat: models.CryptoFormatV2,
 	}
 
 	if in.Type == "text" {

@@ -355,7 +355,7 @@ There is deliberately no resource for individual sends: reading a one-time send 
 - Passwords are never stored in plain text: they are hashed with **argon2id** and compared in constant time.
 - The encryption key is derived with **argon2id + HKDF-SHA256** (from the password, or from `SECRET_KEY` when the send has no password) with a random per-send salt. The old zero-padded key is gone.
 - Content is encrypted with **AES-256-GCM** (authenticated), bound to its send so a blob cannot be moved to another record.
-- **Existing sends keep working.** Sends created before 1.3.0 use the legacy AES-CFB format. The server detects that format and still decrypts it, while every new send uses the new one. On startup the server also replaces legacy plaintext passwords in the database with argon2id hashes. Legacy ciphertexts stay in the old format until they are read or expire, because a password-protected send cannot be re-encrypted without its password.
+- **Existing sends keep working.** Sends created before 1.3.0 use the legacy AES-CFB format. Each send stores its crypto format in a new `crypto_format` column and existing rows count as legacy, so the server still decrypts them while every new send uses the new format. On startup the server also replaces legacy plaintext passwords in the database with argon2id hashes. Legacy ciphertexts stay in the old format until they are read or expire, because a password-protected send cannot be re-encrypted without its password.
 
 ---
 

@@ -11,9 +11,11 @@ import (
 )
 
 // MigrateLegacyPasswords replaces every plaintext send password with an
-// argon2id hash in place and returns how many rows it updated. It is
-// idempotent: rows that already hold a hash are skipped. Each update only
-// applies if the password is still the plaintext that was read, so a
+// argon2id hash in place and returns how many rows it updated. Only legacy
+// rows (crypto format NULL or 0) with a password are selected, whatever the
+// stored value looks like, and each one is switched to the hashed legacy
+// format. It is idempotent: migrated rows are skipped. Each update only
+// applies if the row is still the legacy plaintext that was read, so a
 // concurrent change is never overwritten. Ciphertexts are not touched: legacy
 // content stays AES-CFB until it is read or expires, because re-encrypting a
 // password-protected send would need its password.
@@ -22,7 +24,7 @@ import (
 func MigrateLegacyPasswords(ctx context.Context, db *gorm.DB) (int, error) {
 	var rows []models.Send
 	err := db.Select("hash, password").
-		Where("password <> '' AND password NOT LIKE ?", security.PasswordHashPrefix+"%").
+		Where("(crypto_format IS NULL OR crypto_format = ?) AND password <> ''", models.CryptoFormatLegacy).
 		Find(&rows).Error
 	if err != nil {
 		return 0, fmt.Errorf("list legacy passwords: %w", err)
@@ -38,8 +40,12 @@ func MigrateLegacyPasswords(ctx context.Context, db *gorm.DB) (int, error) {
 			return migrated, fmt.Errorf("hash legacy password: %w", err)
 		}
 		res := db.Model(&models.Send{}).
-			Where("hash = ? AND password = ?", row.Hash, row.Password).
-			UpdateColumn("password", encoded)
+			Where("hash = ? AND password = ? AND (crypto_format IS NULL OR crypto_format = ?)",
+				row.Hash, row.Password, models.CryptoFormatLegacy).
+			UpdateColumns(map[string]interface{}{
+				"password":      encoded,
+				"crypto_format": models.CryptoFormatLegacyHashed,
+			})
 		if res.Error != nil {
 			return migrated, fmt.Errorf("update legacy password: %w", res.Error)
 		}
