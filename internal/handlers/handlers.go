@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
+	"mime"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -30,7 +32,77 @@ const (
 const (
 	textTooLargeMsg = "Text size exceeds the maximum allowed limit"
 	fileTooLargeMsg = "File size exceeds the maximum allowed limit"
+	bodyTooLargeMsg = "Payload exceeds the maximum allowed limit"
 )
+
+const (
+	// formOverhead is the allowance for form fields and multipart framing on top of the payload.
+	formOverhead = 1 << 20
+	// multipartMemory is how much of a multipart form is held in memory; the rest goes to temp files.
+	multipartMemory = 32 << 20
+)
+
+// requestBodyLimit returns the most bytes a create request body may have. URL-encoded forms get
+// three times the payload size because percent-encoding turns one byte into three. It saturates at
+// math.MaxInt64.
+func requestBodyLimit(maxFileSize int64, urlEncoded bool) int64 {
+	payload := maxFileSize
+	if urlEncoded {
+		if payload > (math.MaxInt64-formOverhead)/3 {
+			return math.MaxInt64
+		}
+		payload *= 3
+	}
+	if payload > math.MaxInt64-formOverhead {
+		return math.MaxInt64
+	}
+	return payload + formOverhead
+}
+
+// tooLargeMessage is the 413 message for a create request of the given forced type.
+func tooLargeMessage(forcedType string) string {
+	switch forcedType {
+	case "text":
+		return textTooLargeMsg
+	case "file":
+		return fileTooLargeMsg
+	default:
+		return bodyTooLargeMsg
+	}
+}
+
+// capAndParseForm bounds the request body and parses form bodies before any PostForm call, so an
+// oversized upload is rejected after reading about the limit instead of being buffered in full. It
+// writes the error response and returns false on failure. Bodies that are neither multipart nor
+// URL-encoded (raw text or binary uploads) are only bounded, not parsed.
+func capAndParseForm(c *gin.Context, cfg config.Config, forcedType string) bool {
+	mediaType, _, _ := mime.ParseMediaType(c.GetHeader("Content-Type"))
+	urlEncoded := mediaType == "application/x-www-form-urlencoded"
+	limit := requestBodyLimit(cfg.MaxFileSize, urlEncoded)
+
+	if c.Request.ContentLength > limit {
+		c.AbortWithStatusJSON(http.StatusRequestEntityTooLarge, gin.H{"error": tooLargeMessage(forcedType)})
+		return false
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)
+
+	var err error
+	switch {
+	case strings.HasPrefix(mediaType, "multipart/"):
+		err = c.Request.ParseMultipartForm(multipartMemory)
+	case urlEncoded:
+		err = c.Request.ParseForm()
+	}
+	if err == nil {
+		return true
+	}
+	if errors.As(err, new(*http.MaxBytesError)) {
+		c.AbortWithStatusJSON(http.StatusRequestEntityTooLarge, gin.H{"error": tooLargeMessage(forcedType)})
+		return false
+	}
+	c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "Invalid form data"})
+	return false
+}
 
 // CreateSend handles creation of a new send.
 // It accepts form data for type (text/file), optional password, one-time use, and expiration.
@@ -52,6 +124,10 @@ func createSendWithType(cfg config.Config, db *gorm.DB, forcedType string) gin.H
 	svc := sends.New(cfg, db)
 
 	return func(c *gin.Context) {
+		if !capAndParseForm(c, cfg, forcedType) {
+			return
+		}
+
 		stype := strings.TrimSpace(forcedType)
 		if stype == "" {
 			stype = strings.TrimSpace(c.PostForm("type"))
