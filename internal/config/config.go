@@ -101,14 +101,21 @@ func LoadConfig() Config {
 // with. Error messages never contain secret values.
 func (c Config) Validate() error {
 	if c.SecretKey == "" {
-		return errors.New("SECRET_KEY must be set; generate one with: openssl rand -hex 32")
+		return errors.New("SECRET_KEY must be set; generate one with: openssl rand -hex 32. " +
+			"If this instance previously ran with an empty SECRET_KEY and has existing sends, set a new strong " +
+			"SECRET_KEY and LEGACY_EMPTY_SECRET_KEY=true so old passwordless sends stay readable")
 	}
-	if len(c.SecretKey) < MinSecretKeyLen {
-		return errors.New("SECRET_KEY must be at least 32 characters; generate one with: openssl rand -hex 32")
-	}
+	// The published check runs first: two of the published samples are shorter than the minimum, and
+	// their holders must be told about LEGACY_SECRET_KEY rather than just to lengthen the key.
 	if isPublishedSecretKey(c.SecretKey) {
 		return errors.New("SECRET_KEY is a published example value; generate a new one with openssl rand -hex 32 " +
 			"and set LEGACY_SECRET_KEY to the old value (see the upgrade notes in the Readme)")
+	}
+	if len(c.SecretKey) < MinSecretKeyLen {
+		return errors.New("SECRET_KEY must be at least 32 characters; generate one with: openssl rand -hex 32. " +
+			"If this instance already has sends, keep the old key readable: set LEGACY_SECRET_KEY to the old value " +
+			"(or LEGACY_EMPTY_SECRET_KEY=true if it was empty), otherwise passwordless sends become unreadable " +
+			"(see the upgrade notes in the Readme)")
 	}
 	if c.LegacySecretKey != "" && c.LegacyEmptySecretKey {
 		return errors.New("LEGACY_SECRET_KEY and LEGACY_EMPTY_SECRET_KEY cannot both be set")

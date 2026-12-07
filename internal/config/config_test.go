@@ -57,9 +57,18 @@ func TestLoadConfig_InvalidMaxFileSize(t *testing.T) {
 var validKey = strings.Repeat("x", MinSecretKeyLen)
 
 func TestValidate_SecretKey(t *testing.T) {
-	assert.EqualError(t, Config{}.Validate(), "SECRET_KEY must be set; generate one with: openssl rand -hex 32")
-	assert.EqualError(t, Config{SecretKey: strings.Repeat("x", 31)}.Validate(),
-		"SECRET_KEY must be at least 32 characters; generate one with: openssl rand -hex 32")
+	empty := Config{}.Validate()
+	if assert.Error(t, empty) {
+		assert.Contains(t, empty.Error(), "SECRET_KEY must be set; generate one with: openssl rand -hex 32")
+		assert.Contains(t, empty.Error(), "LEGACY_EMPTY_SECRET_KEY")
+	}
+	short := Config{SecretKey: strings.Repeat("x", 31)}.Validate()
+	if assert.Error(t, short) {
+		assert.Contains(t, short.Error(), "SECRET_KEY must be at least 32 characters")
+		assert.Contains(t, short.Error(), "LEGACY_SECRET_KEY")
+		assert.Contains(t, short.Error(), "LEGACY_EMPTY_SECRET_KEY")
+		assert.NotContains(t, short.Error(), strings.Repeat("x", 31))
+	}
 	assert.NoError(t, Config{SecretKey: validKey}.Validate())
 	assert.NoError(t, Config{SecretKey: strings.Repeat("x", 48)}.Validate())
 }
@@ -73,8 +82,11 @@ func TestValidate_RejectsPublishedSecretKeys(t *testing.T) {
 	}
 	for _, key := range published {
 		err := Config{SecretKey: key}.Validate()
-		if assert.Error(t, err, key) {
-			assert.Contains(t, err.Error(), "SECRET_KEY")
+		if assert.Error(t, err, "published key of length %d", len(key)) {
+			// Short samples must hit the published branch, not the length branch.
+			assert.Contains(t, err.Error(), "published example value")
+			assert.Contains(t, err.Error(), "LEGACY_SECRET_KEY")
+			assert.NotContains(t, err.Error(), "at least 32 characters")
 			assert.NotContains(t, err.Error(), key)
 		}
 	}
