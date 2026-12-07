@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"strconv"
 	"strings"
 
@@ -19,7 +20,7 @@ import (
 // PasswordHashPrefix starts every stored password hash. The identifier is
 // custom (not the standard argon2id one) because the last field is an HKDF
 // derived verifier, not a raw argon2 hash.
-const PasswordHashPrefix = "$gd-argon2id$"
+const PasswordHashPrefix = "$gd-argon2id$" // #nosec G101 -- format identifier, not a credential
 
 const (
 	keyLen = 32 // size of ikm, verifier and content keys
@@ -130,6 +131,11 @@ func parsePasswordHash(encoded string) (passwordHash, error) {
 	t, okT := parseParam(params[1], "t=", 1, maxArgonTime)
 	th, okP := parseParam(params[2], "p=", 1, maxArgonThreads)
 	if !okM || !okT || !okP {
+		return zero, ErrMalformedHash
+	}
+	// parseParam already bounds these far tighter; the explicit width checks
+	// keep the narrowing conversions below visibly safe to static analysis.
+	if m > math.MaxUint32 || t > math.MaxUint32 || th > math.MaxUint8 {
 		return zero, ErrMalformedHash
 	}
 

@@ -78,7 +78,7 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (Created, error) {
 
 	if err := s.db.Create(&m).Error; err != nil {
 		if m.FilePath != "" {
-			os.Remove(m.FilePath)
+			_ = os.Remove(m.FilePath)
 		}
 		return Created{}, fmt.Errorf("store send: %w", err)
 	}

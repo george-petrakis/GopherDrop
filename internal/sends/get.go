@@ -95,7 +95,7 @@ func (s *Service) load(hash string) (models.Send, error) {
 // removeFile deletes the on-disk blob of a file send, ignoring errors.
 func (s *Service) removeFile(m models.Send) {
 	if m.Type == "file" && m.FilePath != "" {
-		os.Remove(m.FilePath)
+		_ = os.Remove(m.FilePath)
 	}
 }
 

@@ -34,7 +34,7 @@ func DB(t testing.TB) *gorm.DB {
 		t.Fatalf("seed stat counters: %v", err)
 	}
 	stats.ResetCacheForTests()
-	t.Cleanup(func() { db.Close() })
+	t.Cleanup(func() { _ = db.Close() })
 	return db
 }
 
