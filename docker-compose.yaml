@@ -25,6 +25,7 @@ services:
         - VITE_APP_TITLE=TEST
         - VITE_APP_DESCRIPTION=TEST_DESCR
     container_name: gopherdrop_app
+    restart: unless-stopped
     environment:
       DB_HOST: db
       DB_USER: user

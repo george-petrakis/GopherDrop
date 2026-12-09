@@ -19,6 +19,7 @@ services:
   app:
     image: petrakisg/gopherdrop:1.2.1
     container_name: gopherdrop_app
+    restart: unless-stopped
     environment:
       DB_HOST: db
       DB_USER: user
