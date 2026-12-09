@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.4.1]
+
+### Fixed
+- The container stops when the API server exits. The image ran the server in the background behind nginx, so a server that refused to start (for example on a `SECRET_KEY` rejected since 1.3.0) left the UI up and every `/api` request answered 502, with the container still shown as running. A new entrypoint runs nginx as PID 1 and stops it when the server exits, so the container exits and its restart policy applies.
+- The image has a `HEALTHCHECK` on `GET /api/limits` through nginx, so a broken backend shows as unhealthy.
+- The compose files set `restart: unless-stopped` on the app service.
+
 ## [1.4.0]
 
 ### Added

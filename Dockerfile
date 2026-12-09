@@ -66,5 +66,11 @@ RUN mkdir -p /app/storage
 # Expose the ports for Nginx and the Go server
 EXPOSE 80 8080
 
-# Run both the Go server and Nginx using a simple script
-CMD ["/bin/sh", "-c", "/app/server & nginx -g 'daemon off;'"]
+# Run nginx as PID 1 and the Go server beside it; the container stops when either exits
+COPY --chmod=755 entrypoint.sh /app/entrypoint.sh
+
+# Healthy only when nginx can reach the API server
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+  CMD wget -q -O /dev/null http://127.0.0.1/api/limits || exit 1
+
+CMD ["/app/entrypoint.sh"]
